@@ -60,19 +60,25 @@ async def generate_chat_stream(request: ChatRequest, checkpointer) -> AsyncGener
     # 3. Stream LangGraph execution
     try:
         logger.info(f"Starting LangGraph stream for session: {request.session_id}")
-        # True token streaming without simulated delays
         async for event in rag_agent.astream_events(input_state, config=config, version="v2"):
             kind = event["event"]
             if kind == "on_chat_model_stream":
-                chunk = event["data"]["chunk"]
-                if chunk.content:
-                    yield f"data: {json.dumps({'type': 'token', 'content': chunk.content})}\n\n"
-            elif kind == "on_chain_end" and event["name"] == "generate_answer":
+                # Only stream tokens from generate_answer to prevent leaking internal reasoning from parse/grade/reflect
+                node_name = event.get("metadata", {}).get("langgraph_node")
+                if node_name == "generate_answer":
+                    chunk = event["data"]["chunk"]
+                    if chunk.content:
+                        yield f"data: {json.dumps({'type': 'token', 'content': chunk.content})}\n\n"
+            elif kind == "on_chain_end" and event["name"] in ["generate_answer", "fallback_node"]:
                 output = event["data"].get("output")
                 if output and "final_output" in output:
                     final_answer = output["final_output"]
                     if final_answer:
-                        yield f"data: {json.dumps({'type': 'final', 'data': final_answer.model_dump()})}\n\n"
+                        final_data = final_answer.model_dump() if hasattr(final_answer, "model_dump") else final_answer
+                        answer_text = final_data.get("answer", "") if isinstance(final_data, dict) else getattr(final_answer, "answer", "")
+                        if answer_text:
+                            yield f"data: {json.dumps({'type': 'token', 'content': answer_text})}\n\n"
+                        yield f"data: {json.dumps({'type': 'final', 'data': final_data})}\n\n"
                     
         logger.info(f"LangGraph stream complete for session: {request.session_id}")
         yield "data: [DONE]\n\n"

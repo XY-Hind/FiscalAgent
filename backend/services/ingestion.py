@@ -1,7 +1,9 @@
 import os
 import json
 import time
+import random
 import asyncio
+import concurrent.futures
 from typing import List, Dict, Any
 from pydantic import BaseModel, Field
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -21,11 +23,11 @@ class StructuralElement(BaseModel):
     bounding_box: List[int]
     type: str # "paragraph" | "table_row" | "heading"
 
-def get_gemini_embeddings_model():
+def get_gemini_embeddings_model(task_type: str):
     return GoogleGenerativeAIEmbeddings(
         model="models/gemini-embedding-2",
         google_api_key=os.getenv("GEMINI_API_KEY"),
-        task_type="retrieval_document",
+        task_type=task_type,
         output_dimensionality=768
     )
 
@@ -45,6 +47,10 @@ api_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
 async def _async_generate_single_context(llm, document_title: str, raw_chunk: str, max_retries: int = 3) -> str:
     """Asynchronously generates a context string with exponential backoff for 429 limits."""
+    # Fast-path check: skip LLM call for brief chunks (headers, captions, short notes)
+    if len(raw_chunk.strip()) < 120:
+        return f"Section from {document_title}"
+
     if not llm:
         return ""
         
@@ -81,6 +87,7 @@ async def _async_generate_single_context(llm, document_title: str, raw_chunk: st
                 
                 logger.error(f"Context generation failed: {e}")
                 return ""
+    return ""
 
 async def _async_batch_generate_context(document_title: str, raw_chunks: List[str]) -> List[str]:
     """Fires requests concurrently under semaphore protection."""
@@ -95,7 +102,7 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
     Batches API requests asynchronously with backoff, then batches embeddings.
     """
     logger.info(f"Processing {len(elements)} structural elements for '{document_title}'")
-    embeddings_model = get_gemini_embeddings_model()
+    embeddings_model = get_gemini_embeddings_model(task_type="retrieval_document")
     results = []
     
     grouped_chunks = []
@@ -155,9 +162,16 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
 
     # Run asynchronous context generation concurrently
     logger.info("Generating contextual summaries concurrently via Groq...")
-    # Since upload_document is synchronous, it runs in a FastAPI threadpool without an active event loop.
-    # Therefore, we can safely use asyncio.run to execute the async context generation block.
-    context_strings = asyncio.run(_async_batch_generate_context(document_title, encoded_texts))
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            context_strings = pool.submit(asyncio.run, _async_batch_generate_context(document_title, encoded_texts)).result()
+    else:
+        context_strings = asyncio.run(_async_batch_generate_context(document_title, encoded_texts))
 
     # Recombine the concurrent results
     pending_chunks = []
@@ -176,13 +190,14 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
 
     logger.info("Batch generating embeddings using Gemini Embedding 2 (gemini-embedding-2)...")
     batch_size = 20
-    batch_delay_seconds = 2.0
+    batch_delay_seconds = 2.5
     max_retries = 5
     total_batches = (len(enriched_texts) + batch_size - 1) // batch_size
 
     for i in range(0, len(enriched_texts), batch_size):
         batch_num = (i // batch_size) + 1
         batch_texts = enriched_texts[i:i + batch_size]
+        batch_successful = False
 
         for attempt in range(1, max_retries + 1):
             try:
@@ -199,27 +214,34 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
                             bounding_boxes=chunk_data["bounding_boxes"]
                         )
                     )
-                logger.info(f"Embedded batch {batch_num}/{total_batches} ({len(batch_texts)} chunks)")
+                logger.info(f"Embedded batch {batch_num}/{total_batches} ({len(results)}/{len(enriched_texts)} chunks)")
+                batch_successful = True
                 break
 
             except Exception as e:
                 error_str = str(e).lower()
                 if "429" in error_str or "quota" in error_str or "resource_exhausted" in error_str or "rate" in error_str:
                     if attempt < max_retries:
-                        wait_time = 15 * attempt
+                        wait_time = (15 * (2 ** (attempt - 1))) + random.uniform(1.0, 3.0)
                         logger.warning(
                             f"Gemini rate limit hit on batch {batch_num}/{total_batches} "
-                            f"(attempt {attempt}/{max_retries}). Waiting {wait_time}s before retry..."
+                            f"(attempt {attempt}/{max_retries}). Waiting {wait_time:.2f}s before retry..."
                         )
                         time.sleep(wait_time)
                         continue
                     else:
                         logger.error(f"Gemini API limit reached after {max_retries} retries on batch {batch_num}.")
+                        raise RuntimeError(
+                            f"Failed to generate embeddings for batch {batch_num}/{total_batches} after {max_retries} retries: {e}"
+                        )
                 else:
                     logger.error(f"Failed to generate embeddings for batch {batch_num}: {e}")
-                break
+                    raise RuntimeError(f"Embedding batch {batch_num}/{total_batches} failed with unexpected error: {e}")
 
-        # Add delay between batches to prevent hitting RPM/TPM rate limits
+        if not batch_successful:
+            raise RuntimeError(f"Failed to embed batch {batch_num}/{total_batches}.")
+
+        # Add delay between batches to prevent hitting RPM/TPM rate limits (skip sleep after final batch)
         if batch_num < total_batches:
             time.sleep(batch_delay_seconds)
 

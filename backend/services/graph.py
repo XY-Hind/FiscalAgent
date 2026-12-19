@@ -1,4 +1,5 @@
 import os
+import time
 import operator
 from typing import Annotated, Sequence, TypedDict, Any, List
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
@@ -121,11 +122,31 @@ def retrieve(state: GraphState):
         return {"retrieved_docs": [], "retrieved_context": "Supabase client not initialized."}
 
     from backend.services.ingestion import get_gemini_embeddings_model
-    embeddings_model = get_gemini_embeddings_model()
+    embeddings_model = get_gemini_embeddings_model(task_type="retrieval_query")
     
+    max_retries = 3
+    query_embedding = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            query_embedding = embeddings_model.embed_query(query)
+            break
+        except Exception as e:
+            error_str = str(e).lower()
+            if "429" in error_str or "quota" in error_str or "resource_exhausted" in error_str or "rate" in error_str:
+                if attempt < max_retries:
+                    logger.warning(
+                        f"Gemini API rate limit hit during embed_query (attempt {attempt}/{max_retries}). Retrying in 5s..."
+                    )
+                    time.sleep(5)
+                    continue
+                else:
+                    logger.error("Gemini API limit reached during retrieval (embedding) after retries.")
+                    return {"retrieved_docs": [], "retrieved_context": "ERROR_API_LIMIT_REACHED: Gemini"}
+            else:
+                logger.error(f"Failed to embed query: {e}")
+                return {"retrieved_docs": [], "retrieved_context": f"Error during retrieval: {str(e)}"}
+
     try:
-        query_embedding = embeddings_model.embed_query(query)
-        
         response = supabase.rpc("match_chunks_rrf", {
             "query_text": query,
             "query_embedding": query_embedding,
@@ -140,9 +161,6 @@ def retrieve(state: GraphState):
         return {"retrieved_docs": docs}
             
     except Exception as e:
-        if "429" in str(e) or "quota" in str(e).lower():
-            logger.error("Gemini API limit reached during retrieval (embedding).")
-            return {"retrieved_docs": [], "retrieved_context": "ERROR_API_LIMIT_REACHED: Gemini"}
         logger.error(f"Supabase retrieval failed: {e}")
         return {"retrieved_docs": [], "retrieved_context": f"Error during retrieval: {str(e)}"}
 
@@ -168,7 +186,7 @@ def rerank(state: GraphState):
         for doc in docs:
             passages.append({
                 "id": doc.get("chunk_id"),
-                "text": doc.get("content"),
+                "text": doc.get("content") or "",
                 "meta": {
                     "title": doc.get("document_title"),
                     "path": doc.get("path_metadata")
@@ -194,7 +212,7 @@ def rerank(state: GraphState):
         return {"retrieved_context": retrieved_context}
     except Exception as e:
         logger.error(f"FlashRank reranking failed: {e}")
-        return {"retrieved_context": "\n\n---\n\n".join([d.get("content") for d in docs[:10]])}
+        return {"retrieved_context": "\n\n---\n\n".join([d.get("content") or "" for d in docs[:10]])}
 
 class Grade(BaseModel):
     is_relevant: bool = Field(description="True if the context contains the answer, False otherwise")
@@ -278,7 +296,6 @@ def generate_answer(state: GraphState):
         llm = ChatGoogleGenerativeAI(
             model="gemma-4-31b", 
             temperature=0, 
-            streaming=True, 
             safety_settings=DEFAULT_SAFETY_SETTINGS
         )
         llm_with_schema = llm.with_structured_output(AnswerWithEvidence)
