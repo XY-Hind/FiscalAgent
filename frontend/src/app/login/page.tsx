@@ -2,13 +2,19 @@
 
 import { useState } from "react";
 import { createBrowserClient } from "@supabase/ssr";
+import { Loader2 } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 
 export default function LoginPage() {
   const [loading, setLoading] = useState(false);
-  
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://ndlkqcwjwfcwgectcuno.supabase.co";
-  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "dummy-key";
-  
+
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL || "https://ndlkqcwjwfcwgectcuno.supabase.co";
+  const supabaseKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    "dummy-key";
+
   const supabase = createBrowserClient(supabaseUrl, supabaseKey);
 
   const handleGoogleLogin = async () => {
@@ -23,26 +29,46 @@ export default function LoginPage() {
       if (error) throw error;
     } catch (error) {
       console.error("Error logging in:", error);
-      alert("Error logging in. Check console for details.");
+      alert("Error logging in. Check console for details");
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 transition-colors duration-200 p-4">
-      <div className="max-w-md w-full bg-white dark:bg-gray-950 p-8 rounded-xl shadow-lg border border-gray-200 dark:border-gray-800 text-center">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">FiscalAgent</h1>
-        <p className="text-gray-500 dark:text-gray-400 mb-8">Sign in to access your financial RAG agent.</p>
-        
+    <main className="min-h-screen flex items-center justify-center bg-bg px-6 py-12">
+      <div
+        className="max-w-sm w-full bg-card border border-hairline border-l-2 border-l-accent-rule p-8 rounded-2xl animate-rise-in"
+        style={{ boxShadow: "var(--shadow-float)" }}
+      >
+        <div className="flex items-center gap-2 mb-6">
+          <BrandMark />
+          <span className="text-[16px] font-medium leading-none tracking-[-0.01em] text-fg">
+            FiscalAgent
+          </span>
+        </div>
+
+        <h1 className="text-[24px] font-medium leading-[1.2] tracking-[-0.02em] text-fg">
+          Sign in
+        </h1>
+        <p className="mt-2 text-[14px] leading-5 text-fg-secondary mb-8">
+          Query annual reports with verbatim, page-cited evidence
+        </p>
+
         <button
+          type="button"
           onClick={handleGoogleLogin}
           disabled={loading}
-          className="w-full flex items-center justify-center gap-3 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-white font-medium py-3 px-4 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-full h-10 flex items-center justify-center gap-2 bg-bg hover:bg-raised border border-hairline hover:border-hairline-strong text-fg text-[14px] font-medium rounded-lg active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {loading ? (
-            <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+            <Loader2
+              size={16}
+              strokeWidth={1.5}
+              className="animate-spin text-accent"
+              aria-hidden="true"
+            />
           ) : (
-            <svg viewBox="0 0 24 24" width="24" height="24" xmlns="http://www.w3.org/2000/svg">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
               <path
                 d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
                 fill="#4285F4"
@@ -61,9 +87,9 @@ export default function LoginPage() {
               />
             </svg>
           )}
-          Sign in with Google
+          <span>Continue with Google</span>
         </button>
       </div>
-    </div>
+    </main>
   );
 }

@@ -1,8 +1,10 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Send, FileText, Bot, PlusCircle } from "lucide-react";
+import { ArrowUp, FileText, Loader2 } from "lucide-react";
 import { DocumentSelector } from "@/components/document-selector";
+import { BrandMark } from "@/components/brand-mark";
+import type { DocumentItem } from "@/app/page";
 
 interface Citation {
   exact_quote: string;
@@ -20,49 +22,63 @@ interface Message {
 interface ChatProps {
   activeDocumentId: string | null;
   setActiveDocumentId: (id: string) => void;
-  documents: any[];
+  documents: DocumentItem[];
   onOpenUpload: () => void;
+  onHasMessagesChange: (hasMessages: boolean) => void;
+  resetSignal: number;
 }
 
-export function Chat({ activeDocumentId, setActiveDocumentId, documents, onOpenUpload }: ChatProps) {
+export function Chat({
+  activeDocumentId,
+  setActiveDocumentId,
+  documents,
+  onOpenUpload,
+  onHasMessagesChange,
+  resetSignal,
+}: ChatProps) {
   const [query, setQuery] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
-  
+
   // Session State
   const [isLocked, setIsLocked] = useState(false);
   const [chatSessionId, setChatSessionId] = useState<string>(() => crypto.randomUUID());
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
+  const prevResetSignalRef = useRef(resetSignal);
 
   useEffect(() => {
-    scrollToBottom();
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const handleNewChat = () => {
-    setMessages([]);
-    setChatSessionId(crypto.randomUUID());
-    setIsLocked(false);
-    setQuery("");
-  };
+  useEffect(() => {
+    onHasMessagesChange(messages.length > 0);
+  }, [messages.length, onHasMessagesChange]);
+
+  useEffect(() => {
+    if (resetSignal !== prevResetSignalRef.current) {
+      prevResetSignalRef.current = resetSignal;
+      setMessages([]);
+      setChatSessionId(crypto.randomUUID());
+      setIsLocked(false);
+      setQuery("");
+      setIsStreaming(false);
+    }
+  }, [resetSignal]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
+    if (!query.trim() || isStreaming) return;
 
-    const userMessage = query;
+    const userMessage = query.trim();
     setQuery("");
-    
+
     // Lock the session to the current document on the first message
     if (!isLocked) {
       setIsLocked(true);
     }
 
-    setMessages(prev => [...prev, { role: "user", content: userMessage }]);
+    setMessages((prev) => [...prev, { role: "user", content: userMessage }]);
     setIsStreaming(true);
 
     try {
@@ -85,7 +101,7 @@ export function Chat({ activeDocumentId, setActiveDocumentId, documents, onOpenU
       const decoder = new TextDecoder("utf-8");
 
       let currentAssistantMessage = "";
-      setMessages(prev => [...prev, { role: "assistant", content: "" }]);
+      setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
 
       while (true) {
         const { value, done } = await reader.read();
@@ -101,12 +117,12 @@ export function Chat({ activeDocumentId, setActiveDocumentId, documents, onOpenU
               setIsStreaming(false);
               break;
             }
-            
+
             try {
               const parsed = JSON.parse(dataStr);
               if (parsed.type === "token") {
                 currentAssistantMessage += parsed.content;
-                setMessages(prev => {
+                setMessages((prev) => {
                   const newMessages = [...prev];
                   newMessages[newMessages.length - 1] = {
                     ...newMessages[newMessages.length - 1],
@@ -116,112 +132,137 @@ export function Chat({ activeDocumentId, setActiveDocumentId, documents, onOpenU
                 });
               } else if (parsed.type === "final") {
                 const finalData = parsed.data;
-                setMessages(prev => {
+                setMessages((prev) => {
                   const newMessages = [...prev];
                   newMessages[newMessages.length - 1] = {
                     role: "assistant",
                     content: finalData.answer,
-                    citations: finalData.citations
+                    citations: finalData.citations,
                   };
                   return newMessages;
                 });
               }
-            } catch (e) {
+            } catch {
               // Ignore parse errors from partial chunks
             }
           }
         }
       }
+      setIsStreaming(false);
     } catch (error) {
       console.error("Error streaming chat:", error);
       setIsStreaming(false);
     }
   };
 
+  const lastMessage = messages[messages.length - 1];
+  const showDraftingStatus =
+    isStreaming && (!lastMessage || lastMessage.role === "user" || !lastMessage.content);
+
   return (
-    <div className="flex flex-col h-full bg-white dark:bg-gray-900 transition-colors">
-      
-      {/* Top Header inside chat for New Chat button */}
-      <div className="flex justify-end px-6 pt-4">
-        {messages.length > 0 && (
-          <button 
-            onClick={handleNewChat}
-            className="flex items-center gap-1.5 text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors"
-          >
-            <PlusCircle size={14} />
-            New Chat
-          </button>
-        )}
-      </div>
-
-      {/* Scrollable Messages Area */}
-      <div className="flex-1 overflow-y-auto px-4 py-4">
-        <div className="max-w-3xl mx-auto space-y-8 pb-10">
-          
-          {messages.length === 0 && (
-            <div className="flex flex-col items-center justify-center mt-10 text-gray-400 dark:text-gray-500">
-              <Bot size={48} className="mb-4 opacity-50" />
-              <p className="text-lg">How can I help with your financial research?</p>
+    <div className="flex flex-col h-full bg-bg">
+      {/* Scrollable reading column */}
+      <div className="flex-1 overflow-y-auto px-6 py-8">
+        <div className="max-w-3xl mx-auto min-h-full flex flex-col">
+          {messages.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-12 animate-rise-in">
+              <div className="mb-4">
+                <BrandMark />
+              </div>
+              <h1 className="text-[28px] sm:text-[32px] font-medium leading-[1.15] tracking-[-0.02em] text-fg">
+                Query your annual reports
+              </h1>
+              <p className="mt-2 text-[14px] leading-5 text-fg-secondary max-w-md">
+                Every answer returns verbatim excerpts with page citations from the selected filing
+              </p>
             </div>
-          )}
+          ) : (
+            <div className="space-y-8 pb-8">
+              {messages.map((msg, idx) => (
+                <div
+                  key={idx}
+                  className={`animate-rise-in ${
+                    msg.role === "user" ? "flex justify-end" : "flex flex-col gap-4"
+                  }`}
+                >
+                  {msg.role === "user" ? (
+                    <div className="max-w-[80%] px-4 py-3 rounded-xl bg-raised border border-hairline text-[14px] leading-6 text-fg">
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    </div>
+                  ) : (
+                    <>
+                      {msg.content && (
+                        <div className="text-[15px] leading-7 text-fg max-w-[68ch]">
+                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                        </div>
+                      )}
 
-          {messages.map((msg, idx) => (
-            <div key={idx} className={`flex gap-4 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-              {msg.role === "assistant" && (
-                <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center shrink-0 mt-1">
-                  <Bot size={18} className="text-blue-600 dark:text-blue-300" />
+                      {msg.citations && msg.citations.length > 0 && (
+                        <div className="pt-2 space-y-2">
+                          <div className="flex items-center gap-2 text-[12px] text-fg-muted">
+                            <span className="font-medium text-fg-secondary">Sources</span>
+                            <span className="font-mono tabular-nums">{msg.citations.length}</span>
+                          </div>
+                          <div className="space-y-2">
+                            {msg.citations.map((cit, cIdx) => (
+                              <article
+                                key={cIdx}
+                                className="bg-card border border-hairline border-l-2 border-l-accent-rule rounded-lg px-4 py-3"
+                                style={{ boxShadow: "var(--shadow-control)" }}
+                              >
+                                <div className="flex items-center justify-between gap-4">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <FileText
+                                      size={16}
+                                      strokeWidth={1.5}
+                                      className="text-fg-muted shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="text-[13px] font-medium text-fg truncate">
+                                      {cit.section_name || "Filing excerpt"}
+                                    </span>
+                                  </div>
+                                  {cit.page_number != null && (
+                                    <span className="font-mono tabular-nums text-[12px] text-accent shrink-0">
+                                      p. {cit.page_number}
+                                    </span>
+                                  )}
+                                </div>
+                                <blockquote className="mt-2 pl-6 text-[13px] leading-5 text-fg-secondary">
+                                  {cit.exact_quote}
+                                </blockquote>
+                              </article>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              ))}
+
+              {showDraftingStatus && (
+                <div className="flex items-center gap-2 text-[13px] text-fg-muted">
+                  <Loader2
+                    size={16}
+                    strokeWidth={1.5}
+                    className="animate-spin text-accent"
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono">Reading filing</span>
                 </div>
               )}
-              
-              <div className="flex flex-col gap-2 max-w-[80%]">
-                <div className={`px-5 py-3.5 rounded-2xl ${
-                  msg.role === "user" 
-                    ? "bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100" 
-                    : "text-gray-900 dark:text-gray-100 prose dark:prose-invert prose-p:leading-relaxed"
-                }`}>
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
-                </div>
-                
-                {msg.citations && msg.citations.length > 0 && (
-                  <div className="mt-2 flex flex-col gap-2">
-                    {msg.citations.map((cit, cIdx) => (
-                      <div key={cIdx} className="flex items-start gap-2 bg-blue-50 dark:bg-blue-900/10 p-3 rounded-xl border border-blue-100 dark:border-blue-900/30">
-                        <FileText className="text-blue-500 mt-1 shrink-0" size={16} />
-                        <div>
-                          <div className="text-xs font-semibold text-blue-900 dark:text-blue-300">
-                            {cit.section_name ? cit.section_name : "Document Section"}
-                            {cit.page_number && <span className="opacity-70 ml-2">Page {cit.page_number}</span>}
-                          </div>
-                          <p className="text-sm text-gray-700 dark:text-gray-300 mt-1 italic">"{cit.exact_quote}"</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-          {isStreaming && (
-            <div className="flex items-center gap-4 text-gray-500 dark:text-gray-400 mt-4">
-              <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center shrink-0">
-                <Bot size={18} className="text-blue-600 dark:text-blue-300" />
-              </div>
-              <div className="flex space-x-1">
-                <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-                <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
-              </div>
+
+              <div ref={messagesEndRef} />
             </div>
           )}
-          <div ref={messagesEndRef} />
         </div>
       </div>
 
-      {/* Input Area */}
-      <div className="shrink-0 bg-white dark:bg-gray-900 pb-6 px-4 pt-2">
-        <div className="max-w-3xl mx-auto flex flex-col gap-4">
-          
-          <DocumentSelector 
+      {/* Composer */}
+      <div className="shrink-0 bg-bg border-t border-hairline px-6 pt-4 pb-6">
+        <div className="max-w-3xl mx-auto flex flex-col gap-3">
+          <DocumentSelector
             documents={documents}
             activeDocumentId={activeDocumentId}
             setActiveDocumentId={setActiveDocumentId}
@@ -229,30 +270,33 @@ export function Chat({ activeDocumentId, setActiveDocumentId, documents, onOpenU
             isLocked={isLocked}
           />
 
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="relative mt-1">
-            <div className="overflow-hidden rounded-2xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 focus-within:border-blue-500 dark:focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500 shadow-sm transition-all">
-              <input 
-                type="text" 
+          <form onSubmit={handleSubmit}>
+            <div
+              className="flex items-center gap-2 p-2 rounded-2xl bg-card border border-hairline focus-within:border-accent transition-[border-color] duration-150 ease-[var(--ease-out-quart)]"
+              style={{ boxShadow: "var(--shadow-control)" }}
+            >
+              <input
+                type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Message FiscalAgent..."
-                className="w-full bg-transparent text-gray-900 dark:text-white p-4 pr-14 text-sm focus:outline-none min-h-[56px]"
+                placeholder="Ask about this filing"
+                aria-label="Ask about this filing"
+                className="flex-1 min-w-0 bg-transparent text-fg placeholder:text-fg-muted px-2 h-8 text-[14px] focus:outline-none focus-visible:outline-none"
                 disabled={isStreaming}
               />
-              <button 
-                type="submit" 
+              <button
+                type="submit"
                 disabled={isStreaming || !query.trim()}
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-40 disabled:hover:bg-blue-600 transition-colors shadow-sm"
+                aria-label="Send question"
+                className="w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center bg-accent text-accent-fg hover:bg-accent-hover active:scale-[0.97] disabled:bg-raised disabled:text-fg-muted disabled:cursor-not-allowed transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
               >
-                <Send size={16} className={query.trim() && !isStreaming ? "ml-0.5" : ""} />
+                <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
-            <div className="text-center mt-2">
-              <span className="text-[10px] text-gray-400 dark:text-gray-500">FiscalAgent can make mistakes. Verify important information.</span>
-            </div>
+            <p className="text-center mt-2 text-[12px] text-fg-muted">
+              Verify cited figures against the original filing
+            </p>
           </form>
-
         </div>
       </div>
     </div>

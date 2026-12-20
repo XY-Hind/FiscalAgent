@@ -1,29 +1,46 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { Upload, X, File, CheckCircle, Loader2 } from "lucide-react";
+import { Upload, X, FileText, Check, Loader2 } from "lucide-react";
 
 interface UploadModalProps {
   onClose: () => void;
   onUploadComplete: (documentId: string) => void;
 }
 
+const STAGES = [
+  "Parse pages",
+  "Extract tables",
+  "Build context",
+  "Index vectors",
+];
+
 export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
   const [file, setFile] = useState<File | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
-  const [progressStage, setProgressStage] = useState<string>("");
+  const [activeStageIndex, setActiveStageIndex] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const STAGES = [
-    "Slicing pages...",
-    "Extracting tables...",
-    "Generating context...",
-    "Indexing vectors...",
-  ];
+  const selectFile = (selected: File | undefined) => {
+    if (!selected) return;
+    setErrorMessage(null);
+    setFile(selected);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      setFile(e.target.files[0]);
+    selectFile(e.target.files?.[0]);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const dropped = e.dataTransfer.files?.[0];
+    if (dropped && dropped.type === "application/pdf") {
+      selectFile(dropped);
+    } else if (dropped) {
+      setErrorMessage("Only PDF files are supported");
     }
   };
 
@@ -31,19 +48,18 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
     if (!file) return;
 
     setIsUploading(true);
-    setProgressStage(STAGES[0]);
+    setErrorMessage(null);
+    setActiveStageIndex(0);
 
-    // Simulate progress stages updating since backend might not stream progress
-    // In a real app, you'd use Server-Sent Events or WebSockets for true progress.
     let stageIndex = 0;
     const progressInterval = setInterval(() => {
       stageIndex++;
       if (stageIndex < STAGES.length) {
-        setProgressStage(STAGES[stageIndex]);
+        setActiveStageIndex(stageIndex);
       } else {
         clearInterval(progressInterval);
       }
-    }, 15000); // Assume each pass takes ~15s for the simulation UI
+    }, 15000);
 
     try {
       const formData = new FormData();
@@ -64,88 +80,150 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
       }
     } catch (e) {
       console.error(e);
-      alert("Failed to upload document.");
-      setIsUploading(false);
       clearInterval(progressInterval);
+      setIsUploading(false);
+      setErrorMessage("Upload failed. Check the server log and try again");
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
-        <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex justify-between items-center">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Upload Custom Report</h2>
-          <button 
+    <div
+      className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="upload-modal-title"
+    >
+      <div
+        className="bg-card border border-hairline rounded-2xl w-full max-w-md overflow-hidden animate-modal-in"
+        style={{ boxShadow: "var(--shadow-float)" }}
+      >
+        <div className="h-14 px-6 border-b border-hairline flex justify-between items-center">
+          <h2 id="upload-modal-title" className="text-[15px] font-medium text-fg">
+            Upload report
+          </h2>
+          <button
+            type="button"
             onClick={onClose}
             disabled={isUploading}
-            className="p-1 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full text-gray-500 transition-colors disabled:opacity-50"
+            aria-label="Close upload dialog"
+            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-fg-muted hover:bg-raised hover:text-fg disabled:opacity-40 transition-[background-color,color] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
           >
-            <X size={20} />
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
 
         <div className="p-6">
           {!isUploading ? (
             <div className="space-y-4">
-              <div 
+              <div
                 onClick={() => fileInputRef.current?.click()}
-                className="border-2 border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-8 flex flex-col items-center justify-center gap-3 cursor-pointer hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-all"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`border border-dashed rounded-xl p-8 flex flex-col items-center justify-center gap-3 cursor-pointer transition-[border-color,background-color] duration-150 ease-[var(--ease-out-quart)] ${
+                  isDragging
+                    ? "border-accent bg-accent-soft"
+                    : "border-hairline-strong hover:border-fg-muted hover:bg-raised"
+                }`}
               >
-                <div className="bg-blue-100 dark:bg-blue-900/50 p-3 rounded-full text-blue-600 dark:text-blue-400">
-                  <Upload size={24} />
+                <div className="w-8 h-8 rounded-lg bg-raised border border-hairline flex items-center justify-center text-fg-secondary">
+                  <Upload size={16} strokeWidth={1.5} aria-hidden="true" />
                 </div>
-                <div className="text-center">
-                  <p className="text-sm font-medium text-gray-900 dark:text-gray-100">Click to browse or drag and drop</p>
-                  <p className="text-xs text-gray-500 mt-1">PDF financial reports only</p>
+                <div className="text-center space-y-1">
+                  <p className="text-[14px] font-medium text-fg">Drop a PDF or browse</p>
+                  <p className="text-[12px] text-fg-muted">Corporate annual reports in PDF format</p>
                 </div>
-                <input 
-                  type="file" 
+                <input
+                  type="file"
                   accept="application/pdf"
-                  className="hidden" 
+                  className="hidden"
                   ref={fileInputRef}
                   onChange={handleFileChange}
                 />
               </div>
 
               {file && (
-                <div className="flex items-center gap-3 bg-gray-50 dark:bg-gray-800/50 p-3 rounded-lg border border-gray-200 dark:border-gray-700">
-                  <File className="text-gray-400" size={20} />
-                  <div className="flex-1 truncate">
-                    <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{file.name}</p>
-                    <p className="text-xs text-gray-500">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
+                <div className="flex items-center gap-3 bg-raised border border-hairline px-3 py-2 rounded-lg">
+                  <FileText
+                    size={16}
+                    strokeWidth={1.5}
+                    className="text-fg-secondary shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[13px] font-medium text-fg truncate">{file.name}</p>
                   </div>
+                  <span className="font-mono tabular-nums text-[12px] text-fg-muted shrink-0">
+                    {(file.size / 1024 / 1024).toFixed(2)} MB
+                  </span>
                 </div>
               )}
 
-              <div className="pt-2">
-                <button
-                  onClick={handleUpload}
-                  disabled={!file}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Start Upload & Ingestion
-                </button>
-              </div>
+              {errorMessage && (
+                <p className="text-[12px] text-danger">{errorMessage}</p>
+              )}
+
+              <button
+                type="button"
+                onClick={handleUpload}
+                disabled={!file}
+                className="w-full h-10 rounded-lg bg-accent hover:bg-accent-hover text-accent-fg text-[14px] font-medium active:scale-[0.98] disabled:bg-raised disabled:text-fg-muted disabled:cursor-not-allowed transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
+              >
+                Upload report
+              </button>
             </div>
           ) : (
-            <div className="py-8 flex flex-col items-center justify-center space-y-6">
-              <div className="relative">
-                <Loader2 className="animate-spin text-blue-600" size={48} />
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div className="w-8 h-8 bg-blue-100 dark:bg-blue-900/50 rounded-full flex items-center justify-center">
-                    <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300">AI</span>
-                  </div>
-                </div>
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <h3 className="text-[15px] font-medium text-fg">Ingesting filing</h3>
+                <p className="text-[13px] text-fg-secondary truncate">{file?.name}</p>
               </div>
-              <div className="text-center space-y-2">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white">Processing Document</h3>
-                <p className="text-sm text-blue-600 dark:text-blue-400 font-medium animate-pulse">
-                  {progressStage}
-                </p>
-                <p className="text-xs text-gray-500 px-4">
-                  This multi-pass pipeline extracts tables via vision models and indexes chunks via Gemini embeddings.
-                </p>
-              </div>
+
+              <ol className="border border-hairline rounded-xl divide-y divide-hairline overflow-hidden">
+                {STAGES.map((stage, idx) => {
+                  const isDone = idx < activeStageIndex;
+                  const isActive = idx === activeStageIndex;
+                  return (
+                    <li
+                      key={stage}
+                      className={`flex items-center justify-between h-10 px-4 text-[13px] ${
+                        isActive ? "bg-raised text-fg" : isDone ? "text-fg-secondary" : "text-fg-muted"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono tabular-nums text-[12px] text-fg-muted">
+                          0{idx + 1}
+                        </span>
+                        <span className={isActive ? "font-medium" : "font-normal"}>{stage}</span>
+                      </div>
+                      {isDone ? (
+                        <Check
+                          size={16}
+                          strokeWidth={1.5}
+                          className="text-accent shrink-0"
+                          aria-label="Completed"
+                        />
+                      ) : isActive ? (
+                        <Loader2
+                          size={16}
+                          strokeWidth={1.5}
+                          className="animate-spin text-accent shrink-0"
+                          aria-label="In progress"
+                        />
+                      ) : (
+                        <span className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+
+              <p className="text-[12px] text-fg-muted">
+                Extracting tables and indexing passages for retrieval
+              </p>
             </div>
           )}
         </div>

@@ -1,33 +1,142 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
 @custom-variant dark (&:where(.dark, .dark *));
 
-@media (prefers-color-scheme: dark) {
-  :root:not(.light) {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+:root {
+  color-scheme: light;
+  /* Light graphite neutral ramp (paper-calm, no hue cast) */
+  --surface-bg: #fafafa;
+  --surface-subtle: #f4f4f5;
+  --surface-card: #ffffff;
+  --surface-raised: #f4f4f5;
+  --border-hairline: rgb(23 23 23 / 0.08);
+  --border-strong: rgb(23 23 23 / 0.16);
+  --text-primary: #171717;
+  --text-secondary: #525252;
+  --text-muted: #666666;
+
+  /* Single accent: deep forest / ledger green (>= 6.9:1 on #fafafa) */
+  --accent: #166534;
+  --accent-hover: #14532d;
+  --accent-fg: #fafafa;
+  --accent-soft: rgb(22 101 52 / 0.08);
+  --accent-rule: #166534;
+
+  /* Semantic */
+  --danger: #dc2626;
+  --positive: #16a34a;
+
+  /* Elevation (light: soft neutral only) */
+  --shadow-control: 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 0.06);
+
+  /* Motion */
+  --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root.dark {
-  --background: #0a0a0a;
-  --foreground: #ededed;
+  color-scheme: dark;
+  /* Dark graphite neutral ramp */
+  --surface-bg: #141415;
+  --surface-subtle: #0f0f10;
+  --surface-card: #19191b;
+  --surface-raised: #232325;
+  --border-hairline: rgb(237 237 237 / 0.08);
+  --border-strong: rgb(237 237 237 / 0.16);
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #85858b;
+
+  /* Ledger green on dark (>= 8.2:1 on #141415) */
+  --accent: #4cc38a;
+  --accent-hover: #63cf9b;
+  --accent-fg: #0f0f10;
+  --accent-soft: rgb(76 195 138 / 0.1);
+  --accent-rule: #4cc38a;
+
+  /* Semantic */
+  --danger: #e5484d;
+  --positive: #4cc38a;
+
+  /* Depth on dark comes from surface steps + hairlines, not shadows */
+  --shadow-control: none;
+  --shadow-float: 0 0 0 1px rgb(237 237 237 / 0.08);
+}
+
+@theme inline {
+  --color-bg: var(--surface-bg);
+  --color-subtle: var(--surface-subtle);
+  --color-card: var(--surface-card);
+  --color-raised: var(--surface-raised);
+  --color-hairline: var(--border-hairline);
+  --color-hairline-strong: var(--border-strong);
+  --color-fg: var(--text-primary);
+  --color-fg-secondary: var(--text-secondary);
+  --color-fg-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-rule: var(--accent-rule);
+  --color-danger: var(--danger);
+  --color-positive: var(--positive);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--surface-bg);
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  transition: background-color 180ms var(--ease-out-quart), color 180ms var(--ease-out-quart);
+}
+
+::selection {
+  background-color: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-rise-in {
+  animation: rise-in 260ms var(--ease-out-quart) both;
+}
+
+.animate-modal-in {
+  animation: modal-in 220ms var(--ease-out-quart) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise-in,
+  .animate-modal-in {
+    animation: none;
+  }
+  body {
+    transition: none;
+  }
 }
