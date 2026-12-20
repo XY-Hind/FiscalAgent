@@ -31,62 +31,107 @@ def get_gemini_embeddings_model(task_type: str):
         output_dimensionality=768
     )
 
-# 1. Global LLM Initialization to reuse the connection pool
-try:
-    groq_llm = ChatGroq(
-        model="qwen/qwen3.8-27b", 
-        groq_api_key=os.getenv("GROQ_API_KEY")
+# 1. Global LLM Initialization with primary -> fallback model chain
+GROQ_CONTEXT_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+_groq_clients: Dict[str, ChatGroq] = {}
+_active_groq_model_idx = 0
+
+for _model_name in GROQ_CONTEXT_MODELS:
+    try:
+        _groq_clients[_model_name] = ChatGroq(
+            model=_model_name,
+            groq_api_key=os.getenv("GROQ_API_KEY")
+        )
+    except Exception as e:
+        logger.error(f"Failed to initialize Groq LLM '{_model_name}': {e}")
+
+groq_llm = _groq_clients.get(GROQ_CONTEXT_MODELS[0])
+
+def _is_daily_limit_error(error_msg: str) -> bool:
+    """Detect exhausted daily request/token quota (RPD/TPD) vs transient RPM/TPM limits."""
+    lower = error_msg.lower()
+    return any(
+        marker in lower
+        for marker in ("requests per day", "(rpd)", "tokens per day", "(tpd)")
     )
-except Exception as e:
-    logger.error(f"Failed to initialize Groq LLM globally: {e}")
-    groq_llm = None
 
 # 2. Smart Rate Limiter for the Free Tier
 MAX_CONCURRENT_REQUESTS = 3
 api_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
 async def _async_generate_single_context(llm, document_title: str, raw_chunk: str, max_retries: int = 3) -> str:
-    """Asynchronously generates a context string with exponential backoff for 429 limits."""
+    """Asynchronously generates a context string with model fallback and backoff for 429 limits."""
+    global _active_groq_model_idx
+
     # Fast-path check: skip LLM call for brief chunks (headers, captions, short notes)
     if len(raw_chunk.strip()) < 120:
         return f"Section from {document_title}"
 
-    if not llm:
+    if not _groq_clients and not llm:
         return ""
-        
-    for attempt in range(max_retries):
-        # The semaphore prevents bursting the API by holding chunks in a queue
-        async with api_semaphore:
-            try:
-                # Tiny baseline delay to prevent sudden spikes
-                await asyncio.sleep(0.5) 
-                
-                prompt = (
-                    f"You are a financial analyst. Below is a chunk of text from the document '{document_title}'.\n"
-                    f"Provide a concise 1-2 sentence summary that situates this chunk within the broader document context "
-                    f"to improve search accuracy. Do not repeat the text. Focus on entities, dates, and core financial themes.\n\n"
-                    f"Chunk Content:\n{raw_chunk}\n\n"
-                    f"Context Summary:"
-                )
-                
-                response = await llm.ainvoke(prompt)
-                return response.content.strip() if response.content else ""
-                
-            except Exception as e:
-                error_msg = str(e).lower()
-                if "429" in error_msg or "rate_limit" in error_msg or "quota" in error_msg:
-                    if attempt < max_retries - 1:
-                        # Wait 20 seconds, then 40 seconds to let the Groq RPM limit reset
-                        wait_time = (attempt + 1) * 20
-                        logger.warning(f"Groq Free Tier RPM hit. Yielding for {wait_time}s before retry...")
-                        await asyncio.sleep(wait_time)
-                        continue
-                    else:
-                        logger.error("Groq API limit reached. Max retries exhausted.")
-                        return "Context generation skipped due to API limit."
-                
-                logger.error(f"Context generation failed: {e}")
-                return ""
+
+    prompt = (
+        f"You are a financial analyst. Below is a chunk of text from the document '{document_title}'.\n"
+        f"Provide a concise 1-2 sentence summary that situates this chunk within the broader document context "
+        f"to improve search accuracy. Do not repeat the text. Focus on entities, dates, and core financial themes.\n\n"
+        f"Chunk Content:\n{raw_chunk}\n\n"
+        f"Context Summary:"
+    )
+
+    while _active_groq_model_idx < len(GROQ_CONTEXT_MODELS):
+        model_name = GROQ_CONTEXT_MODELS[_active_groq_model_idx]
+        active_llm = _groq_clients.get(model_name) or llm
+        if not active_llm:
+            _active_groq_model_idx += 1
+            continue
+
+        switched_model = False
+        for attempt in range(max_retries):
+            # The semaphore prevents bursting the API by holding chunks in a queue
+            async with api_semaphore:
+                try:
+                    # Tiny baseline delay to prevent sudden spikes
+                    await asyncio.sleep(0.5)
+                    response = await active_llm.ainvoke(prompt)
+                    return response.content.strip() if response.content else ""
+
+                except Exception as e:
+                    error_msg = str(e)
+                    error_lower = error_msg.lower()
+                    if "429" in error_lower or "rate_limit" in error_lower or "quota" in error_lower:
+                        if _is_daily_limit_error(error_msg) and _active_groq_model_idx + 1 < len(GROQ_CONTEXT_MODELS):
+                            next_model = GROQ_CONTEXT_MODELS[_active_groq_model_idx + 1]
+                            logger.warning(
+                                f"Groq limit reached on '{model_name}'. Switching to fallback model '{next_model}'..."
+                            )
+                            _active_groq_model_idx += 1
+                            switched_model = True
+                            break
+                        if attempt < max_retries - 1:
+                            # Wait 20 seconds, then 40 seconds to let the Groq RPM/TPM limit reset
+                            wait_time = (attempt + 1) * 20
+                            logger.warning(
+                                f"Groq Free Tier limit hit on '{model_name}'. Yielding for {wait_time}s before retry..."
+                            )
+                            await asyncio.sleep(wait_time)
+                            continue
+                        else:
+                            if _active_groq_model_idx + 1 < len(GROQ_CONTEXT_MODELS):
+                                next_model = GROQ_CONTEXT_MODELS[_active_groq_model_idx + 1]
+                                logger.warning(
+                                    f"Groq retries exhausted on '{model_name}'. Switching to fallback model '{next_model}'..."
+                                )
+                                _active_groq_model_idx += 1
+                                switched_model = True
+                                break
+                            logger.error(f"Groq API limit reached on '{model_name}'. Max retries exhausted.")
+                            return "Context generation skipped due to API limit."
+
+                    logger.error(f"Context generation failed on '{model_name}': {e}")
+                    return ""
+
+        if not switched_model:
+            break
     return ""
 
 async def _async_batch_generate_context(document_title: str, raw_chunks: List[str]) -> List[str]:
