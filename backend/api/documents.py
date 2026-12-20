@@ -5,14 +5,9 @@ import tempfile
 import fitz  # PyMuPDF
 from typing import List
 from fastapi import APIRouter, File, UploadFile, HTTPException
-from supabase import create_client, Client
-from pydantic import BaseModel
-from datetime import datetime
-from dotenv import load_dotenv
-
-load_dotenv()
 
 from backend.utils.logger import logger
+from backend.utils.supabase_client import supabase
 from backend.services.ingestion import (
     process_document_text,
     process_structural_elements,
@@ -20,23 +15,6 @@ from backend.services.ingestion import (
 )
 
 router = APIRouter(prefix="/documents", tags=["documents"])
-
-supabase_url = os.environ.get("SUPABASE_URL") or os.environ.get("NEXT_PUBLIC_SUPABASE_URL", "")
-supabase_key = (
-    os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-    or os.environ.get("NEXT_PUBLIC_SUPABASE_SECRET_KEY")
-    or os.environ.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY")
-    or os.environ.get("NEXT_PUBLIC_SUPABASE_ANON_KEY", "")
-)
-supabase: Client = create_client(supabase_url, supabase_key) if supabase_url and supabase_key else None
-
-class DocumentResponse(BaseModel):
-    id: str
-    title: str
-    file_name: str
-    company_name: str | None = None
-    fiscal_year: int | None = None
-    is_preloaded: bool
 
 def _overlaps_table(block_rect: List[int], table_bboxes: List[List[int]], threshold: float = 0.5) -> bool:
     """Check if block overlaps significantly (>= threshold) with any extracted table."""

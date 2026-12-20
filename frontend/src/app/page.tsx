@@ -23,57 +23,47 @@ export default function Home() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (isDarkMode) {
-      root.classList.add("dark");
-      root.classList.remove("light");
-    } else {
-      root.classList.remove("dark");
-      root.classList.add("light");
-    }
+    root.classList.toggle("dark", isDarkMode);
+    root.classList.toggle("light", !isDarkMode);
   }, [isDarkMode]);
 
-  const fetchDocuments = useCallback(async () => {
+  const fetchDocuments = useCallback(async (signal?: AbortSignal): Promise<DocumentItem[] | null> => {
     try {
-      const res = await fetch("http://localhost:8000/api/v1/documents");
-      if (res.ok) {
-        const data = await res.json();
-        const docs: DocumentItem[] = data.documents || [];
-        setDocuments(docs);
-        setActiveDocumentId((prev) => (!prev && docs.length > 0 ? docs[0].id : prev));
-      }
+      const res = await fetch("http://localhost:8000/api/v1/documents", { signal });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.documents || [];
     } catch (e) {
-      console.error("Failed to fetch documents", e);
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        console.error("Failed to fetch documents", e);
+      }
+      return null;
     }
   }, []);
+
+  const refreshDocuments = useCallback(
+    async (signal?: AbortSignal) => {
+      const docs = await fetchDocuments(signal);
+      if (!docs) return;
+      setDocuments(docs);
+      setActiveDocumentId((prev) => (!prev && docs.length > 0 ? docs[0].id : prev));
+    },
+    [fetchDocuments]
+  );
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadInitialDocuments() {
-      try {
-        const res = await fetch("http://localhost:8000/api/v1/documents");
-        if (!res.ok || cancelled) return;
-        const data = await res.json();
-        if (cancelled) return;
-        const docs: DocumentItem[] = data.documents || [];
-        setDocuments(docs);
-        setActiveDocumentId((prev) => (!prev && docs.length > 0 ? docs[0].id : prev));
-      } catch (e) {
-        if (!cancelled) {
-          console.error("Failed to fetch documents", e);
-        }
-      }
-    }
-
-    void loadInitialDocuments();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const controller = new AbortController();
+    fetchDocuments(controller.signal).then((docs) => {
+      if (!docs || controller.signal.aborted) return;
+      setDocuments(docs);
+      setActiveDocumentId((prev) => (!prev && docs.length > 0 ? docs[0].id : prev));
+    });
+    return () => controller.abort();
+  }, [fetchDocuments]);
 
   const handleUploadComplete = (documentId: string) => {
     setIsUploadModalOpen(false);
-    fetchDocuments().then(() => {
+    refreshDocuments().then(() => {
       setActiveDocumentId(documentId);
     });
   };

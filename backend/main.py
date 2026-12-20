@@ -9,7 +9,6 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.memory import MemorySaver
-import psycopg
 from dotenv import load_dotenv
 
 # Load environment variables before importing modules that depend on them
@@ -17,7 +16,6 @@ load_dotenv()
 
 from backend.api.chat import router as chat_router
 from backend.api.documents import router as documents_router
-from backend.middleware.rate_limit import setup_rate_limiting
 from backend.utils.logger import logger
 
 DB_URI = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres")
@@ -55,9 +53,6 @@ async def lifespan(app: FastAPI):
         logger.info("Shutting down...")
 
 app = FastAPI(title="MultiModal RAG API", lifespan=lifespan)
-
-# Phase 3 Security: slowapi Rate Limiting
-setup_rate_limiting(app)
 
 # Phase 3 Security: CORS Middleware for localhost:3000
 app.add_middleware(

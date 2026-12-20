@@ -7,25 +7,14 @@ from langchain_google_genai import ChatGoogleGenerativeAI, HarmCategory, HarmBlo
 from langchain_groq import ChatGroq
 from langgraph.graph import StateGraph, END
 from pydantic import BaseModel, Field
-from supabase import create_client, Client
 from flashrank import Ranker, RerankRequest
 from dotenv import load_dotenv
 
 load_dotenv()
 
 from backend.models.output import AnswerWithEvidence
-from backend.models.validation import output_guard
 from backend.utils.logger import logger
-
-# Initialize Supabase client
-supabase_url = os.environ.get("SUPABASE_URL") or os.environ.get("NEXT_PUBLIC_SUPABASE_URL", "")
-supabase_key = (
-    os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-    or os.environ.get("NEXT_PUBLIC_SUPABASE_SECRET_KEY")
-    or os.environ.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY")
-    or os.environ.get("NEXT_PUBLIC_SUPABASE_ANON_KEY", "")
-)
-supabase: Client = create_client(supabase_url, supabase_key) if supabase_url and supabase_key else None
+from backend.utils.supabase_client import supabase
 
 # Initialize FlashRank (lightweight local reranker)
 ranker = Ranker()
@@ -302,15 +291,8 @@ def generate_answer(state: GraphState):
         
         prompt = f"Answer the query based ONLY on the context. Provide exact quotes and bounding boxes if present in the context.\nQuery: {state['query']}\nContext: {context}"
         
-        result = llm_with_schema.invoke(prompt)
-        
-        guard_result = output_guard.validate(result.model_dump())
-        if guard_result.validation_passed:
-            final_output = AnswerWithEvidence(**guard_result.validated_output)
-            logger.info("Final answer successfully validated.")
-        else:
-            logger.warning("Final answer failed validation. Returning raw output.")
-            final_output = result
+        final_output = llm_with_schema.invoke(prompt)
+        logger.info("Final answer generated.")
     except Exception as e:
         if "429" in str(e) or "quota" in str(e).lower():
             logger.error("Gemini API limit reached during answer generation.")

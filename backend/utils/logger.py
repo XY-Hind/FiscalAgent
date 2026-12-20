@@ -26,12 +26,11 @@ def setup_logger(name: str = "fiscal_agent"):
 
     # 2. File Handler (Optional: useful for cloud logs persistence)
     log_dir = "logs"
-    if not os.path.exists(log_dir):
-        try:
-            os.makedirs(log_dir)
-        except OSError:
-            # Fallback if we can't create directory (e.g. read-only env)
-            return logger
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+    except OSError:
+        # Fallback if we can't create directory (e.g. read-only env)
+        return logger
 
     file_handler = RotatingFileHandler(
         os.path.join(log_dir, "app.log"),

@@ -1,25 +1,17 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { Upload, X, FileText, Check, Loader2 } from "lucide-react";
+import { Upload, X, FileText, Loader2 } from "lucide-react";
 
 interface UploadModalProps {
   onClose: () => void;
   onUploadComplete: (documentId: string) => void;
 }
 
-const STAGES = [
-  "Parse pages",
-  "Extract tables",
-  "Build context",
-  "Index vectors",
-];
-
 export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
-  const [activeStageIndex, setActiveStageIndex] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -49,17 +41,6 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
 
     setIsUploading(true);
     setErrorMessage(null);
-    setActiveStageIndex(0);
-
-    let stageIndex = 0;
-    const progressInterval = setInterval(() => {
-      stageIndex++;
-      if (stageIndex < STAGES.length) {
-        setActiveStageIndex(stageIndex);
-      } else {
-        clearInterval(progressInterval);
-      }
-    }, 15000);
 
     try {
       const formData = new FormData();
@@ -70,8 +51,6 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
         body: formData,
       });
 
-      clearInterval(progressInterval);
-
       if (res.ok) {
         const data = await res.json();
         onUploadComplete(data.document_id);
@@ -80,7 +59,6 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
       }
     } catch (e) {
       console.error(e);
-      clearInterval(progressInterval);
       setIsUploading(false);
       setErrorMessage("Upload failed. Check the server log and try again");
     }
@@ -176,51 +154,17 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
               </button>
             </div>
           ) : (
-            <div className="space-y-4">
-              <div className="space-y-1">
+            <div className="flex flex-col items-center justify-center py-8 gap-3 text-center">
+              <Loader2
+                size={20}
+                strokeWidth={1.5}
+                className="animate-spin text-accent"
+                aria-hidden="true"
+              />
+              <div className="space-y-1 max-w-full">
                 <h3 className="text-[15px] font-medium text-fg">Ingesting filing</h3>
                 <p className="text-[13px] text-fg-secondary truncate">{file?.name}</p>
               </div>
-
-              <ol className="border border-hairline rounded-xl divide-y divide-hairline overflow-hidden">
-                {STAGES.map((stage, idx) => {
-                  const isDone = idx < activeStageIndex;
-                  const isActive = idx === activeStageIndex;
-                  return (
-                    <li
-                      key={stage}
-                      className={`flex items-center justify-between h-10 px-4 text-[13px] ${
-                        isActive ? "bg-raised text-fg" : isDone ? "text-fg-secondary" : "text-fg-muted"
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono tabular-nums text-[12px] text-fg-muted">
-                          0{idx + 1}
-                        </span>
-                        <span className={isActive ? "font-medium" : "font-normal"}>{stage}</span>
-                      </div>
-                      {isDone ? (
-                        <Check
-                          size={16}
-                          strokeWidth={1.5}
-                          className="text-accent shrink-0"
-                          aria-label="Completed"
-                        />
-                      ) : isActive ? (
-                        <Loader2
-                          size={16}
-                          strokeWidth={1.5}
-                          className="animate-spin text-accent shrink-0"
-                          aria-label="In progress"
-                        />
-                      ) : (
-                        <span className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-
               <p className="text-[12px] text-fg-muted">
                 Extracting tables and indexing passages for retrieval
               </p>

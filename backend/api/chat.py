@@ -1,15 +1,13 @@
 import json
-import asyncio
 from typing import AsyncGenerator
-# pyrefly: ignore [missing-import]
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from langchain_core.messages import HumanMessage
 from langfuse import observe
 
-from backend.middleware.token_budget import token_budgeter
-from backend.middleware.injection_defense import injection_defense
+from backend.middleware.token_budget import validate_budget
+from backend.middleware.injection_defense import secure_prompt
 from backend.services.graph import rag_agent
 from backend.utils.logger import logger
 
@@ -30,8 +28,8 @@ async def generate_chat_stream(request: ChatRequest, checkpointer) -> AsyncGener
     
     # 1. Defense-in-Depth validation
     try:
-        token_budgeter.validate_budget(request.message)
-        secured_prompt = injection_defense.secure_prompt(request.message)
+        validate_budget(request.message)
+        secured_prompt = secure_prompt(request.message)
     except Exception as e:
         logger.error(f"Input validation failed: {e}")
         yield f"data: {json.dumps({'error': str(e)})}\n\n"
@@ -74,10 +72,9 @@ async def generate_chat_stream(request: ChatRequest, checkpointer) -> AsyncGener
                 if output and "final_output" in output:
                     final_answer = output["final_output"]
                     if final_answer:
-                        final_data = final_answer.model_dump() if hasattr(final_answer, "model_dump") else final_answer
-                        answer_text = final_data.get("answer", "") if isinstance(final_data, dict) else getattr(final_answer, "answer", "")
-                        if answer_text:
-                            yield f"data: {json.dumps({'type': 'token', 'content': answer_text})}\n\n"
+                        final_data = final_answer.model_dump()
+                        if final_data.get("answer"):
+                            yield f"data: {json.dumps({'type': 'token', 'content': final_data['answer']})}\n\n"
                         yield f"data: {json.dumps({'type': 'final', 'data': final_data})}\n\n"
                     
         logger.info(f"LangGraph stream complete for session: {request.session_id}")

@@ -41,18 +41,6 @@ CREATE INDEX document_chunks_embedding_idx ON document_chunks USING hnsw (embedd
 -- Create an index for full-text search
 CREATE INDEX document_chunks_fts_idx ON document_chunks USING gin (fts);
 
--- Create a table for Agent Lightning Telemetry
-CREATE TABLE agent_lightning_telemetry (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  session_id TEXT NOT NULL,
-  query TEXT NOT NULL,
-  retrieval_latency_ms INT,
-  llm_latency_ms INT,
-  tokens_used INT,
-  optimization_metrics JSONB,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
 -- Create a function for Hybrid Search with Reciprocal Rank Fusion (RRF)
 -- Explicitly requested: K=60, RRF algorithm mathematically: score(d) = sum(1 / (k + rank_d))
 CREATE OR REPLACE FUNCTION match_chunks_rrf(

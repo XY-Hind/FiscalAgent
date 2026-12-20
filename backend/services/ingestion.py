@@ -1,5 +1,4 @@
 import os
-import json
 import time
 import random
 import asyncio
@@ -9,7 +8,6 @@ from pydantic import BaseModel, Field
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
 from backend.utils.logger import logger
-from backend.utils.parsers import encode_to_toon_table
 
 class ChunkResult(BaseModel):
     text: str
@@ -199,8 +197,10 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
                 toon_parts.append(f"paragraph: {item.text}")
                 
         if table_rows:
-            rows_data = [{"content": tr.text} for tr in table_rows]
-            toon_parts.append(encode_to_toon_table("extracted_table", rows_data))
+            toon_parts.append(
+                "table: extracted_table\n"
+                + "\n".join(f"  row_{i}: content: {tr.text}" for i, tr in enumerate(table_rows))
+            )
             
         encoded_texts.append("\n".join(toon_parts))
         chunk_bboxes_list.append([e.bounding_box for e in chunk])
