@@ -1,23 +1,38 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { Upload, X, FileText, Loader2 } from "lucide-react";
+import { Upload, X, FileText, Loader2, KeyRound } from "lucide-react";
+import {
+  buildApiKeyHeaders,
+  normalizeProvider,
+  type ApiProvider,
+  type SessionApiKeys,
+} from "@/components/api-keys-modal";
 
 interface UploadModalProps {
   onClose: () => void;
   onUploadComplete: (documentId: string) => void;
+  apiKeys: SessionApiKeys;
+  onRequireApiKey: (provider: ApiProvider) => void;
 }
 
-export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
+export function UploadModal({
+  onClose,
+  onUploadComplete,
+  apiKeys,
+  onRequireApiKey,
+}: UploadModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [limitProvider, setLimitProvider] = useState<ApiProvider | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const selectFile = (selected: File | undefined) => {
     if (!selected) return;
     setErrorMessage(null);
+    setLimitProvider(null);
     setFile(selected);
   };
 
@@ -41,6 +56,7 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
 
     setIsUploading(true);
     setErrorMessage(null);
+    setLimitProvider(null);
 
     try {
       const formData = new FormData();
@@ -48,12 +64,25 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
 
       const res = await fetch("http://localhost:8000/api/v1/documents/upload", {
         method: "POST",
+        headers: buildApiKeyHeaders(apiKeys),
         body: formData,
       });
 
       if (res.ok) {
         const data = await res.json();
         onUploadComplete(data.document_id);
+      } else if (res.status === 429) {
+        const errData = await res.json().catch(() => null);
+        const provider = normalizeProvider(errData?.provider);
+        setIsUploading(false);
+        setLimitProvider(provider);
+        setErrorMessage(
+          errData?.detail ||
+            `${provider || "API"} limit reached. Add your own key for this session and try again.`
+        );
+        if (provider) {
+          onRequireApiKey(provider);
+        }
       } else {
         throw new Error("Upload failed");
       }
@@ -141,7 +170,19 @@ export function UploadModal({ onClose, onUploadComplete }: UploadModalProps) {
               )}
 
               {errorMessage && (
-                <p className="text-[12px] text-danger">{errorMessage}</p>
+                <div className="space-y-2 rounded-lg bg-raised border border-hairline border-l-2 border-l-danger px-3 py-2.5">
+                  <p className="text-[12px] leading-5 text-fg-secondary">{errorMessage}</p>
+                  {limitProvider && (
+                    <button
+                      type="button"
+                      onClick={() => onRequireApiKey(limitProvider)}
+                      className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium bg-card border border-hairline hover:bg-bg hover:border-hairline-strong text-fg transition-[background-color,border-color] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
+                    >
+                      <KeyRound size={13} strokeWidth={1.5} aria-hidden="true" />
+                      <span>Add {limitProvider} key</span>
+                    </button>
+                  )}
+                </div>
               )}
 
               <button

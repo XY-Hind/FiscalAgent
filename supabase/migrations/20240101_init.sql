@@ -66,30 +66,32 @@ BEGIN
   RETURN QUERY
   WITH dense_matches AS (
     SELECT
-      id,
-      ROW_NUMBER() OVER (ORDER BY embedding <=> query_embedding) AS rank
-    FROM document_chunks
-    WHERE (path_metadata @> metadata_filter OR metadata_filter = '{}'::jsonb)
-      AND (filter_document_id IS NULL OR document_chunks.document_id = filter_document_id)
-    ORDER BY embedding <=> query_embedding
+      dc.id,
+      ROW_NUMBER() OVER (ORDER BY dc.embedding <=> query_embedding) AS rank
+    FROM document_chunks dc
+    WHERE (dc.path_metadata @> metadata_filter OR metadata_filter = '{}'::jsonb)
+      AND (filter_document_id IS NULL OR dc.document_id = filter_document_id)
+    ORDER BY dc.embedding <=> query_embedding
     LIMIT match_count
   ),
   sparse_matches AS (
     SELECT
-      id,
-      ROW_NUMBER() OVER (ORDER BY ts_rank_cd(fts, plainto_tsquery('english', query_text)) DESC) AS rank
-    FROM document_chunks
-    WHERE fts @@ plainto_tsquery('english', query_text)
-      AND (path_metadata @> metadata_filter OR metadata_filter = '{}'::jsonb)
-      AND (filter_document_id IS NULL OR document_chunks.document_id = filter_document_id)
-    ORDER BY ts_rank_cd(fts, plainto_tsquery('english', query_text)) DESC
+      dc.id,
+      ROW_NUMBER() OVER (ORDER BY ts_rank_cd(dc.fts, plainto_tsquery('english', query_text)) DESC) AS rank
+    FROM document_chunks dc
+    WHERE dc.fts @@ plainto_tsquery('english', query_text)
+      AND (dc.path_metadata @> metadata_filter OR metadata_filter = '{}'::jsonb)
+      AND (filter_document_id IS NULL OR dc.document_id = filter_document_id)
+    ORDER BY ts_rank_cd(dc.fts, plainto_tsquery('english', query_text)) DESC
     LIMIT match_count
   ),
   combined_matches AS (
     SELECT
       COALESCE(d.id, s.id) AS id,
-      COALESCE(1.0 / (rrf_k + d.rank), 0.0) +
-      COALESCE(1.0 / (rrf_k + s.rank), 0.0) AS score
+      (
+        COALESCE(1.0 / (rrf_k + d.rank), 0.0) +
+        COALESCE(1.0 / (rrf_k + s.rank), 0.0)
+      )::FLOAT AS score
     FROM dense_matches d
     FULL OUTER JOIN sparse_matches s ON d.id = s.id
   )

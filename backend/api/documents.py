@@ -4,8 +4,10 @@ import uuid
 import tempfile
 import fitz  # PyMuPDF
 from typing import List
-from fastapi import APIRouter, File, UploadFile, HTTPException
+from fastapi import APIRouter, File, Header, UploadFile, HTTPException
+from fastapi.responses import JSONResponse
 
+from backend.utils.api_keys import APILimitError
 from backend.utils.logger import logger
 from backend.utils.supabase_client import supabase
 from backend.services.ingestion import (
@@ -43,7 +45,11 @@ async def get_documents():
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/upload")
-def upload_document(file: UploadFile = File(...)):
+def upload_document(
+    file: UploadFile = File(...),
+    x_groq_api_key: str | None = Header(default=None, alias="X-Groq-Api-Key"),
+    x_gemini_api_key: str | None = Header(default=None, alias="X-Gemini-Api-Key"),
+):
     if not supabase:
         raise HTTPException(status_code=500, detail="Supabase not configured")
 
@@ -139,9 +145,21 @@ def upload_document(file: UploadFile = File(...)):
         
         # Process and get chunks (structural elements preferred)
         if elements:
-            chunks = process_structural_elements(file.filename, elements, path_metadata)
+            chunks = process_structural_elements(
+                file.filename,
+                elements,
+                path_metadata,
+                groq_api_key=x_groq_api_key,
+                gemini_api_key=x_gemini_api_key,
+            )
         else:
-            chunks = process_document_text(file.filename, full_text, path_metadata)
+            chunks = process_document_text(
+                file.filename,
+                full_text,
+                path_metadata,
+                groq_api_key=x_groq_api_key,
+                gemini_api_key=x_gemini_api_key,
+            )
 
         if not chunks:
             raise ValueError(f"No chunks extracted from document: {file.filename}")
@@ -168,6 +186,22 @@ def upload_document(file: UploadFile = File(...)):
 
         logger.info(f"Successfully ingested document {doc_id} with {len(rows_to_insert)} chunks.")
         return {"status": "success", "document_id": doc_id}
+    except APILimitError as e:
+        if doc_id:
+            try:
+                logger.warning(f"Cleaning up orphaned document {doc_id} due to {e.provider} API limit...")
+                supabase.table("documents").delete().eq("id", doc_id).execute()
+            except Exception as cleanup_err:
+                logger.error(f"Failed to cleanup orphaned document {doc_id}: {cleanup_err}")
+        logger.error(f"{e.provider} API limit reached during upload: {e.message}")
+        return JSONResponse(
+            status_code=429,
+            content={
+                "code": "API_LIMIT_REACHED",
+                "provider": e.provider,
+                "detail": e.message,
+            },
+        )
     except Exception as e:
         if doc_id:
             try:

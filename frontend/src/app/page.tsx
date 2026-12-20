@@ -1,10 +1,16 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
 import { Chat } from "@/components/chat";
 import { BrandMark } from "@/components/brand-mark";
-import { Moon, Sun, SquarePen } from "lucide-react";
+import { Moon, Sun, SquarePen, KeyRound } from "lucide-react";
 import { UploadModal } from "@/components/upload-modal";
+import {
+  ApiKeysModal,
+  SESSION_STORAGE_KEYS,
+  type ApiProvider,
+  type SessionApiKeys,
+} from "@/components/api-keys-modal";
 
 export interface DocumentItem {
   id: string;
@@ -13,13 +19,69 @@ export interface DocumentItem {
   fiscal_year?: number | null;
 }
 
+const API_KEYS_EVENT = "fiscalagent-api-keys-change";
+
+function subscribeSessionApiKeys(callback: () => void) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(API_KEYS_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(API_KEYS_EVENT, callback);
+  };
+}
+
+function getSessionApiKeysSnapshot(): string {
+  try {
+    const gemini = sessionStorage.getItem(SESSION_STORAGE_KEYS.gemini) || "";
+    const groq = sessionStorage.getItem(SESSION_STORAGE_KEYS.groq) || "";
+    return `${gemini}\n${groq}`;
+  } catch {
+    return "\n";
+  }
+}
+
 export default function Home() {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [isApiKeysModalOpen, setIsApiKeysModalOpen] = useState(false);
+  const [apiKeysPromptProvider, setApiKeysPromptProvider] = useState<ApiProvider | null>(null);
   const [hasMessages, setHasMessages] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
+
+  const storedKeysSnapshot = useSyncExternalStore(
+    subscribeSessionApiKeys,
+    getSessionApiKeysSnapshot,
+    () => "\n"
+  );
+  const [storedGemini = "", storedGroq = ""] = storedKeysSnapshot.split("\n");
+  const apiKeys: SessionApiKeys = { gemini: storedGemini, groq: storedGroq };
+
+  const handleSaveApiKeys = useCallback((nextKeys: SessionApiKeys) => {
+    try {
+      if (nextKeys.gemini) {
+        sessionStorage.setItem(SESSION_STORAGE_KEYS.gemini, nextKeys.gemini);
+      } else {
+        sessionStorage.removeItem(SESSION_STORAGE_KEYS.gemini);
+      }
+      if (nextKeys.groq) {
+        sessionStorage.setItem(SESSION_STORAGE_KEYS.groq, nextKeys.groq);
+      } else {
+        sessionStorage.removeItem(SESSION_STORAGE_KEYS.groq);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    window.dispatchEvent(new Event(API_KEYS_EVENT));
+  }, []);
+
+  const openApiKeysModal = useCallback((provider: ApiProvider | null = null) => {
+    setApiKeysPromptProvider(provider);
+    setIsApiKeysModalOpen(true);
+  }, []);
+
+  const hasCustomApiKeys = Boolean(apiKeys.gemini || apiKeys.groq);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -96,6 +158,22 @@ export default function Home() {
 
           <button
             type="button"
+            onClick={() => openApiKeysModal(null)}
+            className="relative h-8 w-8 rounded-lg inline-flex items-center justify-center text-fg-secondary hover:bg-raised hover:text-fg active:scale-[0.98] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
+            aria-label={hasCustomApiKeys ? "API keys (custom session keys active)" : "API keys"}
+            title={hasCustomApiKeys ? "API keys (session override active)" : "API keys"}
+          >
+            <KeyRound size={16} strokeWidth={1.5} aria-hidden="true" />
+            {hasCustomApiKeys && (
+              <span
+                className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-accent"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsDarkMode((prev) => !prev)}
             className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-fg-secondary hover:bg-raised hover:text-fg active:scale-[0.98] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
             aria-label={isDarkMode ? "Switch to light theme" : "Switch to dark theme"}
@@ -118,6 +196,8 @@ export default function Home() {
           onOpenUpload={() => setIsUploadModalOpen(true)}
           onHasMessagesChange={setHasMessages}
           resetSignal={resetSignal}
+          apiKeys={apiKeys}
+          onRequireApiKey={(provider) => openApiKeysModal(provider)}
         />
       </div>
 
@@ -125,6 +205,20 @@ export default function Home() {
         <UploadModal
           onClose={() => setIsUploadModalOpen(false)}
           onUploadComplete={handleUploadComplete}
+          apiKeys={apiKeys}
+          onRequireApiKey={(provider) => openApiKeysModal(provider)}
+        />
+      )}
+
+      {isApiKeysModalOpen && (
+        <ApiKeysModal
+          initialKeys={apiKeys}
+          promptProvider={apiKeysPromptProvider}
+          onSave={handleSaveApiKeys}
+          onClose={() => {
+            setIsApiKeysModalOpen(false);
+            setApiKeysPromptProvider(null);
+          }}
         />
       )}
     </main>

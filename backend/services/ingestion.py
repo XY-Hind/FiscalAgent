@@ -8,6 +8,12 @@ from pydantic import BaseModel, Field
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
 from backend.utils.logger import logger
+from backend.utils.api_keys import (
+    APILimitError,
+    get_gemini_api_key,
+    get_groq_api_key,
+    is_rate_limit_error,
+)
 
 class ChunkResult(BaseModel):
     text: str
@@ -21,29 +27,34 @@ class StructuralElement(BaseModel):
     bounding_box: List[int]
     type: str # "paragraph" | "table_row" | "heading"
 
-def get_gemini_embeddings_model(task_type: str):
+def get_gemini_embeddings_model(task_type: str, api_key: str | None = None):
     return GoogleGenerativeAIEmbeddings(
         model="models/gemini-embedding-2",
-        google_api_key=os.getenv("GEMINI_API_KEY"),
+        google_api_key=get_gemini_api_key(api_key) or os.getenv("GEMINI_API_KEY"),
         task_type=task_type,
         output_dimensionality=768
     )
 
-# 1. Global LLM Initialization with primary -> fallback model chain
+# 1. Groq context model fallback chain
 GROQ_CONTEXT_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-_groq_clients: Dict[str, ChatGroq] = {}
-_active_groq_model_idx = 0
 
-for _model_name in GROQ_CONTEXT_MODELS:
-    try:
-        _groq_clients[_model_name] = ChatGroq(
-            model=_model_name,
-            groq_api_key=os.getenv("GROQ_API_KEY")
-        )
-    except Exception as e:
-        logger.error(f"Failed to initialize Groq LLM '{_model_name}': {e}")
 
-groq_llm = _groq_clients.get(GROQ_CONTEXT_MODELS[0])
+def _build_groq_clients(api_key: str | None) -> Dict[str, ChatGroq]:
+    clients: Dict[str, ChatGroq] = {}
+    if not api_key:
+        return clients
+    for model_name in GROQ_CONTEXT_MODELS:
+        try:
+            clients[model_name] = ChatGroq(
+                model=model_name,
+                groq_api_key=api_key
+            )
+        except Exception as e:
+            logger.error(f"Failed to initialize Groq LLM '{model_name}': {e}")
+    return clients
+
+
+_default_groq_clients: Dict[str, ChatGroq] = _build_groq_clients(os.getenv("GROQ_API_KEY"))
 
 def _is_daily_limit_error(error_msg: str) -> bool:
     """Detect exhausted daily request/token quota (RPD/TPD) vs transient RPM/TPM limits."""
@@ -55,17 +66,21 @@ def _is_daily_limit_error(error_msg: str) -> bool:
 
 # 2. Smart Rate Limiter for the Free Tier
 MAX_CONCURRENT_REQUESTS = 3
-api_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
-async def _async_generate_single_context(llm, document_title: str, raw_chunk: str, max_retries: int = 3) -> str:
+async def _async_generate_single_context(
+    clients: Dict[str, ChatGroq],
+    semaphore: asyncio.Semaphore,
+    batch_state: Dict[str, int],
+    document_title: str,
+    raw_chunk: str,
+    max_retries: int = 3
+) -> str:
     """Asynchronously generates a context string with model fallback and backoff for 429 limits."""
-    global _active_groq_model_idx
-
     # Fast-path check: skip LLM call for brief chunks (headers, captions, short notes)
     if len(raw_chunk.strip()) < 120:
         return f"Section from {document_title}"
 
-    if not _groq_clients and not llm:
+    if not clients:
         return ""
 
     prompt = (
@@ -76,17 +91,19 @@ async def _async_generate_single_context(llm, document_title: str, raw_chunk: st
         f"Context Summary:"
     )
 
-    while _active_groq_model_idx < len(GROQ_CONTEXT_MODELS):
-        model_name = GROQ_CONTEXT_MODELS[_active_groq_model_idx]
-        active_llm = _groq_clients.get(model_name) or llm
+    hit_rate_limit = False
+    while batch_state["model_idx"] < len(GROQ_CONTEXT_MODELS):
+        current_idx = batch_state["model_idx"]
+        model_name = GROQ_CONTEXT_MODELS[current_idx]
+        active_llm = clients.get(model_name)
         if not active_llm:
-            _active_groq_model_idx += 1
+            batch_state["model_idx"] = current_idx + 1
             continue
 
         switched_model = False
         for attempt in range(max_retries):
             # The semaphore prevents bursting the API by holding chunks in a queue
-            async with api_semaphore:
+            async with semaphore:
                 try:
                     # Tiny baseline delay to prevent sudden spikes
                     await asyncio.sleep(0.5)
@@ -95,14 +112,15 @@ async def _async_generate_single_context(llm, document_title: str, raw_chunk: st
 
                 except Exception as e:
                     error_msg = str(e)
-                    error_lower = error_msg.lower()
-                    if "429" in error_lower or "rate_limit" in error_lower or "quota" in error_lower:
-                        if _is_daily_limit_error(error_msg) and _active_groq_model_idx + 1 < len(GROQ_CONTEXT_MODELS):
-                            next_model = GROQ_CONTEXT_MODELS[_active_groq_model_idx + 1]
+                    if is_rate_limit_error(error_msg):
+                        hit_rate_limit = True
+                        if _is_daily_limit_error(error_msg) and batch_state["model_idx"] + 1 < len(GROQ_CONTEXT_MODELS):
+                            next_idx = batch_state["model_idx"] + 1
+                            next_model = GROQ_CONTEXT_MODELS[next_idx]
                             logger.warning(
                                 f"Groq limit reached on '{model_name}'. Switching to fallback model '{next_model}'..."
                             )
-                            _active_groq_model_idx += 1
+                            batch_state["model_idx"] = next_idx
                             switched_model = True
                             break
                         if attempt < max_retries - 1:
@@ -114,30 +132,57 @@ async def _async_generate_single_context(llm, document_title: str, raw_chunk: st
                             await asyncio.sleep(wait_time)
                             continue
                         else:
-                            if _active_groq_model_idx + 1 < len(GROQ_CONTEXT_MODELS):
-                                next_model = GROQ_CONTEXT_MODELS[_active_groq_model_idx + 1]
+                            if batch_state["model_idx"] + 1 < len(GROQ_CONTEXT_MODELS):
+                                next_idx = batch_state["model_idx"] + 1
+                                next_model = GROQ_CONTEXT_MODELS[next_idx]
                                 logger.warning(
                                     f"Groq retries exhausted on '{model_name}'. Switching to fallback model '{next_model}'..."
                                 )
-                                _active_groq_model_idx += 1
+                                batch_state["model_idx"] = next_idx
                                 switched_model = True
                                 break
                             logger.error(f"Groq API limit reached on '{model_name}'. Max retries exhausted.")
-                            return "Context generation skipped due to API limit."
+                            raise APILimitError(
+                                provider="Groq",
+                                message="Groq API limit reached during PDF ingestion. Add your own Groq API key for this session and try again."
+                            )
 
                     logger.error(f"Context generation failed on '{model_name}': {e}")
                     return ""
 
         if not switched_model:
             break
+
+    if hit_rate_limit:
+        raise APILimitError(
+            provider="Groq",
+            message="Groq API limit reached during PDF ingestion. Add your own Groq API key for this session and try again."
+        )
     return ""
 
-async def _async_batch_generate_context(document_title: str, raw_chunks: List[str]) -> List[str]:
-    """Fires requests concurrently under semaphore protection."""
-    tasks = [_async_generate_single_context(groq_llm, document_title, chunk) for chunk in raw_chunks]
+async def _async_batch_generate_context(
+    document_title: str,
+    raw_chunks: List[str],
+    groq_api_key: str | None = None
+) -> List[str]:
+    """Fires requests concurrently under a per-batch semaphore with isolated fallback state."""
+    override_key = get_groq_api_key(groq_api_key)
+    clients = _build_groq_clients(override_key) if override_key else _default_groq_clients
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+    batch_state = {"model_idx": 0}
+    tasks = [
+        _async_generate_single_context(clients, semaphore, batch_state, document_title, chunk)
+        for chunk in raw_chunks
+    ]
     return await asyncio.gather(*tasks)
 
-def process_structural_elements(document_title: str, elements: List[StructuralElement], path_metadata: Dict[str, Any]) -> List[ChunkResult]:
+def process_structural_elements(
+    document_title: str,
+    elements: List[StructuralElement],
+    path_metadata: Dict[str, Any],
+    groq_api_key: str | None = None,
+    gemini_api_key: str | None = None
+) -> List[ChunkResult]:
     """
     Robust layout-aware grouping logic. 
     Groups structural elements based on type, spatial proximity, and semantic flow.
@@ -145,7 +190,7 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
     Batches API requests asynchronously with backoff, then batches embeddings.
     """
     logger.info(f"Processing {len(elements)} structural elements for '{document_title}'")
-    embeddings_model = get_gemini_embeddings_model(task_type="retrieval_document")
+    embeddings_model = get_gemini_embeddings_model(task_type="retrieval_document", api_key=gemini_api_key)
     results = []
     
     grouped_chunks = []
@@ -214,9 +259,14 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
 
     if loop and loop.is_running():
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            context_strings = pool.submit(asyncio.run, _async_batch_generate_context(document_title, encoded_texts)).result()
+            context_strings = pool.submit(
+                asyncio.run,
+                _async_batch_generate_context(document_title, encoded_texts, groq_api_key=groq_api_key)
+            ).result()
     else:
-        context_strings = asyncio.run(_async_batch_generate_context(document_title, encoded_texts))
+        context_strings = asyncio.run(
+            _async_batch_generate_context(document_title, encoded_texts, groq_api_key=groq_api_key)
+        )
 
     # Recombine the concurrent results
     pending_chunks = []
@@ -264,8 +314,7 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
                 break
 
             except Exception as e:
-                error_str = str(e).lower()
-                if "429" in error_str or "quota" in error_str or "resource_exhausted" in error_str or "rate" in error_str:
+                if is_rate_limit_error(e):
                     if attempt < max_retries:
                         wait_time = (15 * (2 ** (attempt - 1))) + random.uniform(1.0, 3.0)
                         logger.warning(
@@ -276,8 +325,9 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
                         continue
                     else:
                         logger.error(f"Gemini API limit reached after {max_retries} retries on batch {batch_num}.")
-                        raise RuntimeError(
-                            f"Failed to generate embeddings for batch {batch_num}/{total_batches} after {max_retries} retries: {e}"
+                        raise APILimitError(
+                            provider="Gemini",
+                            message="Gemini API limit reached during PDF ingestion. Add your own Gemini API key for this session and try again."
                         )
                 else:
                     logger.error(f"Failed to generate embeddings for batch {batch_num}: {e}")
@@ -293,7 +343,13 @@ def process_structural_elements(document_title: str, elements: List[StructuralEl
     logger.info(f"Successfully processed {len(results)} chunks for '{document_title}'")
     return results
 
-def process_document_text(document_title: str, full_text: str, path_metadata: Dict[str, Any]) -> List[ChunkResult]:
+def process_document_text(
+    document_title: str,
+    full_text: str,
+    path_metadata: Dict[str, Any],
+    groq_api_key: str | None = None,
+    gemini_api_key: str | None = None
+) -> List[ChunkResult]:
     """
     Fallback entry point. Converts raw text to basic structural elements if needed.
     """
@@ -312,4 +368,10 @@ def process_document_text(document_title: str, full_text: str, path_metadata: Di
             type=el_type
         ))
         
-    return process_structural_elements(document_title, elements, path_metadata)
+    return process_structural_elements(
+        document_title,
+        elements,
+        path_metadata,
+        groq_api_key=groq_api_key,
+        gemini_api_key=gemini_api_key
+    )

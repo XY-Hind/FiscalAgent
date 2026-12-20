@@ -1,9 +1,15 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { ArrowUp, FileText, Loader2 } from "lucide-react";
+import { ArrowUp, FileText, Loader2, Upload, KeyRound } from "lucide-react";
 import { DocumentSelector } from "@/components/document-selector";
 import { BrandMark } from "@/components/brand-mark";
+import {
+  buildApiKeyHeaders,
+  normalizeProvider,
+  type ApiProvider,
+  type SessionApiKeys,
+} from "@/components/api-keys-modal";
 import type { DocumentItem } from "@/app/page";
 
 interface Citation {
@@ -17,6 +23,8 @@ interface Message {
   role: "user" | "assistant";
   content: string;
   citations?: Citation[];
+  isError?: boolean;
+  limitProvider?: ApiProvider;
 }
 
 interface ChatProps {
@@ -26,6 +34,8 @@ interface ChatProps {
   onOpenUpload: () => void;
   onHasMessagesChange: (hasMessages: boolean) => void;
   resetSignal: number;
+  apiKeys: SessionApiKeys;
+  onRequireApiKey: (provider: ApiProvider) => void;
 }
 
 export function Chat({
@@ -35,6 +45,8 @@ export function Chat({
   onOpenUpload,
   onHasMessagesChange,
   resetSignal,
+  apiKeys,
+  onRequireApiKey,
 }: ChatProps) {
   const [query, setQuery] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -68,7 +80,7 @@ export function Chat({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim() || isStreaming) return;
+    if (!query.trim() || isStreaming || !activeDocumentId) return;
 
     const userMessage = query.trim();
     setQuery("");
@@ -86,6 +98,7 @@ export function Chat({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...buildApiKeyHeaders(apiKeys),
         },
         body: JSON.stringify({
           session_id: chatSessionId,
@@ -94,6 +107,11 @@ export function Chat({
         }),
         cache: "no-store",
       });
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        throw new Error(errText || `Request failed (${response.status})`);
+      }
 
       if (!response.body) throw new Error("No response body");
 
@@ -141,6 +159,28 @@ export function Chat({
                   };
                   return newMessages;
                 });
+              } else if (parsed.type === "error" || parsed.error) {
+                const errorMessage =
+                  parsed.message || parsed.error || "Something went wrong. Please try again.";
+                const limitProvider =
+                  parsed.code === "API_LIMIT_REACHED"
+                    ? normalizeProvider(parsed.provider)
+                    : null;
+
+                setMessages((prev) => {
+                  const newMessages = [...prev];
+                  newMessages[newMessages.length - 1] = {
+                    role: "assistant",
+                    content: errorMessage,
+                    isError: true,
+                    limitProvider: limitProvider || undefined,
+                  };
+                  return newMessages;
+                });
+                setIsStreaming(false);
+                if (limitProvider) {
+                  onRequireApiKey(limitProvider);
+                }
               }
             } catch {
               // Ignore parse errors from partial chunks
@@ -151,6 +191,17 @@ export function Chat({
       setIsStreaming(false);
     } catch (error) {
       console.error("Error streaming chat:", error);
+      const message =
+        error instanceof Error ? error.message : "Unable to reach the server. Please try again.";
+      setMessages((prev) => {
+        const next = [...prev];
+        const last = next[next.length - 1];
+        if (last && last.role === "assistant" && !last.content) {
+          next[next.length - 1] = { role: "assistant", content: message, isError: true };
+          return next;
+        }
+        return [...next, { role: "assistant", content: message, isError: true }];
+      });
       setIsStreaming(false);
     }
   };
@@ -175,6 +226,14 @@ export function Chat({
               <p className="mt-2 text-[14px] leading-5 text-fg-secondary max-w-md">
                 Every answer returns verbatim excerpts with page citations from the selected filing
               </p>
+              <button
+                type="button"
+                onClick={onOpenUpload}
+                className="mt-5 h-8 px-3 rounded-lg shrink-0 inline-flex items-center gap-2 text-[13px] font-medium text-fg-secondary bg-card border border-hairline hover:bg-raised hover:text-fg hover:border-hairline-strong active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
+              >
+                <Upload size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>Upload PDF</span>
+              </button>
             </div>
           ) : (
             <div className="space-y-8 pb-8">
@@ -192,8 +251,24 @@ export function Chat({
                   ) : (
                     <>
                       {msg.content && (
-                        <div className="text-[15px] leading-7 text-fg max-w-[68ch]">
+                        <div
+                          className={
+                            msg.isError
+                              ? "max-w-[68ch] rounded-lg bg-raised border border-hairline border-l-2 border-l-danger px-4 py-3 text-[14px] leading-6 text-fg-secondary space-y-2.5"
+                              : "text-[15px] leading-7 text-fg max-w-[68ch]"
+                          }
+                        >
                           <p className="whitespace-pre-wrap">{msg.content}</p>
+                          {msg.limitProvider && (
+                            <button
+                              type="button"
+                              onClick={() => onRequireApiKey(msg.limitProvider!)}
+                              className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-[13px] font-medium bg-card border border-hairline hover:bg-bg hover:border-hairline-strong text-fg transition-[background-color,border-color] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
+                            >
+                              <KeyRound size={14} strokeWidth={1.5} aria-hidden="true" />
+                              <span>Add {msg.limitProvider} key</span>
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -266,7 +341,6 @@ export function Chat({
             documents={documents}
             activeDocumentId={activeDocumentId}
             setActiveDocumentId={setActiveDocumentId}
-            onOpenUpload={onOpenUpload}
             isLocked={isLocked}
           />
 
@@ -286,7 +360,7 @@ export function Chat({
               />
               <button
                 type="submit"
-                disabled={isStreaming || !query.trim()}
+                disabled={isStreaming || !query.trim() || !activeDocumentId}
                 aria-label="Send question"
                 className="w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center bg-accent text-accent-fg hover:bg-accent-hover active:scale-[0.97] disabled:bg-raised disabled:text-fg-muted disabled:cursor-not-allowed transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] cursor-pointer"
               >

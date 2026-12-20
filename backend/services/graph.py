@@ -15,9 +15,17 @@ load_dotenv()
 from backend.models.output import AnswerWithEvidence
 from backend.utils.logger import logger
 from backend.utils.supabase_client import supabase
+from backend.utils.api_keys import (
+    get_gemini_api_key,
+    get_groq_api_key,
+    is_rate_limit_error,
+)
 
 # Initialize FlashRank (lightweight local reranker)
 ranker = Ranker()
+
+# Reasoning model for grading, query rewriting, and answer generation
+REASONING_MODEL = "gemma-4-31b-it"
 
 # Standard Safety Settings for Google GenAI Models
 DEFAULT_SAFETY_SETTINGS = {
@@ -59,7 +67,7 @@ def parse_query(state: GraphState):
     try:
         llm = ChatGroq(
             model="qwen/qwen3.8-27b",
-            groq_api_key=os.getenv("GROQ_API_KEY"),
+            groq_api_key=get_groq_api_key() or os.getenv("GROQ_API_KEY"),
             temperature=0
         )
         user_message = state["messages"][-1].content
@@ -77,7 +85,7 @@ def parse_query(state: GraphState):
         filters = parsed.metadata_filters
         logger.info(f"Extracted filters: {filters} (active_document_id: {active_doc_id})")
     except Exception as e:
-        if "rate_limit_exceeded" in str(e).lower() or "429" in str(e):
+        if is_rate_limit_error(e):
             logger.error("Groq API limit reached during query parsing.")
             # Standard error message for UI to catch
             optimized_query = "ERROR_API_LIMIT_REACHED: Groq"
@@ -120,8 +128,7 @@ def retrieve(state: GraphState):
             query_embedding = embeddings_model.embed_query(query)
             break
         except Exception as e:
-            error_str = str(e).lower()
-            if "429" in error_str or "quota" in error_str or "resource_exhausted" in error_str or "rate" in error_str:
+            if is_rate_limit_error(e):
                 if attempt < max_retries:
                     logger.warning(
                         f"Gemini API rate limit hit during embed_query (attempt {attempt}/{max_retries}). Retrying in 5s..."
@@ -218,8 +225,9 @@ def grade_context(state: GraphState):
     logger.info("Grading retrieved context relevance...")
     try:
         llm = ChatGoogleGenerativeAI(
-            model="gemma-4-31b", 
-            temperature=0, 
+            model=REASONING_MODEL,
+            google_api_key=get_gemini_api_key() or os.getenv("GEMINI_API_KEY"),
+            temperature=0,
             safety_settings=DEFAULT_SAFETY_SETTINGS
         )
         llm_with_tool = llm.with_structured_output(Grade)
@@ -229,7 +237,7 @@ def grade_context(state: GraphState):
         is_relevant = result.is_relevant
         logger.info(f"Context relevance grade: {is_relevant}")
     except Exception as e:
-        if "429" in str(e) or "quota" in str(e).lower():
+        if is_rate_limit_error(e):
             logger.error("Gemini API limit reached during context grading.")
             return {"retrieved_context": "ERROR_API_LIMIT_REACHED: Gemini", "context_is_relevant": True, "retry_count": retry_count}
         logger.error(f"Context grading failed: {e}")
@@ -244,8 +252,9 @@ def reflect_and_rewrite(state: GraphState):
     logger.info(f"Context irrelevant. Rewriting query (Attempt {state['reflection_attempts'] + 1})...")
     try:
         llm = ChatGoogleGenerativeAI(
-            model="gemma-4-31b", 
-            temperature=0, 
+            model=REASONING_MODEL,
+            google_api_key=get_gemini_api_key() or os.getenv("GEMINI_API_KEY"),
+            temperature=0,
             safety_settings=DEFAULT_SAFETY_SETTINGS
         )
         prompt = f"The previous query '{state['query']}' did not retrieve relevant context. Rewrite it to be more specific or use different keywords."
@@ -253,7 +262,7 @@ def reflect_and_rewrite(state: GraphState):
         new_query = result.content.strip()
         logger.info(f"New optimized query: '{new_query}'")
     except Exception as e:
-        if "429" in str(e) or "quota" in str(e).lower():
+        if is_rate_limit_error(e):
             logger.error("Gemini API limit reached during query rewrite.")
             new_query = "ERROR_API_LIMIT_REACHED: Gemini"
         else:
@@ -272,10 +281,10 @@ def generate_answer(state: GraphState):
     
     # Handle API Limit propagation
     if "ERROR_API_LIMIT_REACHED" in context:
-        provider = context.split(": ")[1]
+        provider = context.split(": ", 1)[1].strip()
         final_output = AnswerWithEvidence(
-            answer=f"⚠️ {provider} API limit reached. Please wait a moment and try again.", 
-            reasoning=f"The ingestion/generation pipeline hit the rate limit for {provider}.", 
+            answer=f"{provider} API limit reached. Add your own {provider} API key for this session or try again later.",
+            reasoning=f"API_LIMIT_REACHED:{provider}",
             citations=[]
         )
         return {"final_output": final_output}
@@ -283,8 +292,9 @@ def generate_answer(state: GraphState):
     logger.info("Generating final answer with evidence...")
     try:
         llm = ChatGoogleGenerativeAI(
-            model="gemma-4-31b", 
-            temperature=0, 
+            model=REASONING_MODEL,
+            google_api_key=get_gemini_api_key() or os.getenv("GEMINI_API_KEY"),
+            temperature=0,
             safety_settings=DEFAULT_SAFETY_SETTINGS
         )
         llm_with_schema = llm.with_structured_output(AnswerWithEvidence)
@@ -294,11 +304,11 @@ def generate_answer(state: GraphState):
         final_output = llm_with_schema.invoke(prompt)
         logger.info("Final answer generated.")
     except Exception as e:
-        if "429" in str(e) or "quota" in str(e).lower():
+        if is_rate_limit_error(e):
             logger.error("Gemini API limit reached during answer generation.")
             final_output = AnswerWithEvidence(
-                answer="⚠️ Gemini API limit reached. Please wait a moment and try again.", 
-                reasoning="Rate limit hit during final synthesis.", 
+                answer="Gemini API limit reached. Add your own Gemini API key for this session or try again later.",
+                reasoning="API_LIMIT_REACHED:Gemini",
                 citations=[]
             )
         else:
