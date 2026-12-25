@@ -35,7 +35,7 @@ export function DocumentSelector({
 
   return (
     <div className="flex items-center gap-2">
-      <div className="relative flex items-center flex-1 max-w-sm h-8 rounded-lg bg-card border border-hairline hover:border-hairline-strong transition-[border-color] duration-150 ease-[var(--ease-out-quart)]">
+      <div className="relative flex items-center flex-1 max-w-sm h-8 rounded-lg bg-card border border-hairline hover:border-hairline-strong focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/20 transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-quart)]">
         <FileText
           size={16}
           strokeWidth={1.5}

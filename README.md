@@ -1,6 +1,6 @@
-# FiscalAgent: MultiModal RAG for Financial Reports
+# FiscalAgent: Financial Report RAG
 
-An agentic, enterprise-grade RAG system for processing complex corporate annual reports. It combines a two-pass PDF extraction pipeline (PyMuPDF + Gemma 4 vision), hybrid vector/full-text search with RRF, and a LangGraph Reflexion loop for high-accuracy financial Q&A.
+A full-stack RAG system for querying corporate annual reports in PDF format. It combines local layout-aware PDF extraction (PyMuPDF), contextual chunk summaries (Groq), hybrid dense/full-text search with Reciprocal Rank Fusion (Supabase `pgvector` + `tsvector`), FlashRank reranking, and a 7-node LangGraph Reflexion agent returning structured answers with verbatim source citations and page numbers.
 
 ---
 
@@ -8,125 +8,125 @@ An agentic, enterprise-grade RAG system for processing complex corporate annual 
 
 | Layer | Technology |
 |---|---|
-| **Frontend** | Next.js (App Router), TypeScript, Tailwind CSS |
+| **Frontend** | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, `lucide-react` |
 | **Backend** | FastAPI (Python), LangGraph (Reflexion pattern) |
 | **Database** | Supabase — Postgres, `pgvector` (HNSW), `tsvector` (GIN) |
-| **PDF Parsing** | PyMuPDF (`fitz`) — TOC/font-heuristic boundary detection, page rasterization |
-| **Extraction LLM** | Gemma 4 26B (`google-generativeai`) — 2D spatial extraction via Gemini File API |
-| **Query Parsing** | Groq / `qwen/qwen3.8-27b` — structured metadata + query rewrite |
-| **Reasoning LLM** | Gemma 4 31B (`langchain-google-genai`) — context grading, query rewriting, answer generation |
-| **Embeddings** | `gemini-embedding-2` — 768-dim dense vectors (task-typed) |
-| **Reranker** | FlashRank — lightweight local cross-encoder (top-10 of 25 retrieved) |
-| **Table Encoding** | TOON (Text-Oriented Object Notation) — pipe-delimited row serialization for LLM tokens |
-| **Output Validation** | NativeGuard — zero-dependency Pydantic validator (`AnswerWithEvidence`) |
-| **Security** | slowapi (rate limiting), injection defense middleware (`meta-llama/llama-prompt-guard-2-86m`), token budget middleware |
-| **Observability** | Langfuse (`@observe`) — traces every chat generation |
-| **Evaluation** | RAGAS pipeline (`eval.py`) |
-| **Checkpointing** | LangGraph `AsyncPostgresSaver` — persistent multi-turn session state in Postgres |
+| **PDF Extraction** | PyMuPDF (`fitz`) — table extraction + text/image block parsing |
+| **Context Summaries** | Groq (`langchain-groq`) — `qwen/qwen3.8-27b` → `openai/gpt-oss-120b` → `openai/gpt-oss-20b` fallback chain |
+| **Query Parsing** | Groq (`qwen/qwen3.8-27b`) — structured query rewrite + metadata filter extraction |
+| **Reasoning LLM** | Gemini / Gemma (`langchain-google-genai`) — `gemma-4-31b-it` → `gemma-4-26b-a4b-it` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` fallback chain |
+| **Embeddings** | `models/gemini-embedding-2` — 768-dim dense vectors (`retrieval_document` / `retrieval_query`) |
+| **Reranker** | FlashRank — local cross-encoder (top 5 of 25 retrieved, capped at 4,000 tokens) |
+| **Security** | Prompt injection defense (`injection_defense.py`: regex + Groq `meta-llama/llama-prompt-guard-2-86m`), token budget middleware (`tiktoken` `cl100k_base`) |
+| **Observability** | Langfuse (`@observe`, enabled when `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set) |
+| **Checkpointing** | LangGraph `AsyncPostgresSaver` (falls back to `MemorySaver` if `DATABASE_URL` is missing, placeholder, or unreachable) |
 
 ---
 
 ## Project Structure
 
-```
+```text
 FiscalAgent/
 ├── backend/
 │   ├── api/
-│   │   ├── chat.py          # SSE streaming endpoint (/api/v1/chat/stream)
-│   │   └── documents.py     # Document management endpoints
+│   │   ├── chat.py                # SSE streaming endpoint (POST /api/v1/chat/stream)
+│   │   └── documents.py           # Document listing & PDF upload/ingestion endpoints
 │   ├── middleware/
-│   │   ├── rate_limit.py    # slowapi rate limiting
-│   │   ├── token_budget.py  # Max token budget per request
-│   │   └── injection_defense.py  # Prompt injection sanitization
+│   │   ├── injection_defense.py   # Regex + Groq Llama Prompt Guard sanitization
+│   │   └── token_budget.py        # Max input token check (default 4,000 tokens)
 │   ├── models/
-│   │   ├── output.py        # AnswerWithEvidence + Citation Pydantic schemas
-│   │   └── validation.py    # NativeGuard, DocumentMetadata, GSTIN validator
+│   │   └── output.py              # AnswerWithEvidence + Citation Pydantic schemas
 │   ├── services/
-│   │   ├── graph.py         # LangGraph Reflexion agent (7-node workflow)
-│   │   └── ingestion.py     # Chunking, context generation (Groq), batch embedding
+│   │   ├── graph.py               # 7-node LangGraph Reflexion agent + fallback chains
+│   │   └── ingestion.py           # Chunking, Groq summaries, batched Gemini embeddings
 │   ├── utils/
-│   │   ├── logger.py        # Rotating file + console logger
-│   │   ├── parsers.py       # TOON table encoder
-│   │   └── coordinates.py   # Bounding box utilities
-│   ├── scraper.py           # Two-pass ingestion pipeline entry point
-│   ├── eval.py              # RAGAS evaluation pipeline
-│   └── main.py              # FastAPI app, lifespan, CORS, routing
-├── frontend/                # Next.js streaming chat UI
-├── supabase/
-│   └── migrations/
-│       └── 20240101_init.sql  # pgvector, GIN FTS, RRF function, telemetry table
-└── logs/                    # Rotating backend log files
+│   │   ├── api_keys.py            # ContextVar per-request API key overrides + rate-limit helpers
+│   │   ├── logger.py              # Console + rotating file logger (10 MB × 5 backups)
+│   │   └── supabase_client.py     # Supabase client initialization
+│   ├── main.py                    # FastAPI app, CORS, checkpointer lifespan, /health
+│   └── requirements.txt
+├── frontend/
+│   └── src/
+│       ├── app/
+│       │   ├── globals.css        # Light/dark theme tokens
+│       │   ├── layout.tsx
+│       │   └── page.tsx           # Main shell, header, document state, modals
+│       └── components/
+│           ├── api-keys-modal.tsx # Session-only BYOK overrides (sessionStorage)
+│           ├── brand-mark.tsx
+│           ├── chat.tsx           # SSE streaming chat UI & source citation cards
+│           ├── document-selector.tsx # Document dropdown with session lock indicator
+│           └── upload-modal.tsx   # Drag-and-drop PDF upload modal
+└── supabase/
+    ├── config.toml
+    └── migrations/
+        └── 20240101_init.sql      # pgvector, GIN FTS, tables, match_chunks_rrf function
 ```
 
 ---
 
-## Ingestion Pipeline (Two-Pass Dynamic Batching)
+## Ingestion Pipeline
 
-`scraper.py` orchestrates a two-pass architecture using **PyMuPDF** for local parsing and **Gemma 4 26B** for multimodal extraction.
+PDF uploads are handled directly by `POST /api/v1/documents/upload` in `backend/api/documents.py`:
 
-### Pass 1 — Logical Boundary Detection (PyMuPDF)
-- Opens the PDF with `fitz.open()`.
-- If a **Table of Contents (TOC)** exists, section boundaries are derived directly from it.
-- If no TOC is found, **font-size heuristics** are applied: pages are sampled to compute an average font size, and spans `×1.6` larger that appear in the top 25% of the page are treated as section headings.
-- Boundaries are merged and validated to guarantee 100% page coverage.
+1. **Local Extraction (PyMuPDF)** — Opens the uploaded PDF in a temporary file and processes each page:
+   - Extracts tables via `page.find_tables()` as `table_row` elements prefixed with `[Page N]`.
+   - Extracts text blocks via `page.get_text("blocks")` (skipping blocks with ≥ 50% overlap with already-extracted tables) and labels short uppercase blocks (`< 80` chars) as `heading` and others as `paragraph`.
+   - Marks image blocks as `[Page N] [Visual Chart / Image Figure in <file>]` placeholders.
+2. **Layout-Aware Chunking (`services/ingestion.py`)**:
+   - Groups elements into chunks of up to 15 elements, splitting on headings when a group exceeds 2 elements.
+   - Reinjects the active table header row when splitting a table; uses a 3-element sliding overlap for non-table chunks.
+   - Serializes tables in an inline pipe-delimited text format (`table: extracted_table` / `row_i: content: ...`) and prefixes headings and paragraphs with their type.
+3. **Contextual Summaries (Groq)** — Generates a 1–2 sentence search-oriented summary per chunk concurrently (`MAX_CONCURRENT_REQUESTS = 3`, short chunks `< 120` chars fast-pathed). Falls back across `qwen/qwen3.8-27b` → `openai/gpt-oss-120b` → `openai/gpt-oss-20b` with 20s/40s backoff on rate limits.
+4. **Batched Embeddings (Gemini)** — Embeds `"Context: <summary>\n\n<chunk>"` strings using `models/gemini-embedding-2` (768-dim, `retrieval_document`) in batches of 20 with a 2.5s delay between batches and up to 5 exponential-backoff retries.
+5. **Persistence & Cleanup** — Inserts chunks into Supabase `document_chunks` in batches of 100. The temporary PDF file is removed after ingestion, and orphaned `documents` rows are deleted if ingestion fails.
 
-### Pass 2 — Rasterization & 2D Spatial Extraction (Gemma 4 26B)
-- Each logical section is **rasterized** at 2× resolution (`fitz.Matrix(2, 2)`) into temporary PNG files.
-- Images are uploaded in batches to the **Gemini File API** asynchronously (5 concurrent sections via `asyncio.Semaphore`).
-- **Gemma 4 26B** receives the images and returns structured `StructuralElement` objects:
-  - `text` — extracted content
-  - `bounding_box` — `[ymin, xmin, ymax, xmax]` normalized 0–1000
-  - `type` — `"paragraph"` | `"table_row"` | `"heading"`
-- Response is validated via `ExtractionOutput` Pydantic schema using `response_schema`.
-- Temporary PNGs and remote Gemini files are cleaned up after extraction.
-
-### Chunking & Embedding (`ingestion.py`)
-1. **Layout-Aware Grouping** — Elements are grouped by structural type. A heading starts a new chunk when the current group exceeds 2 elements; groups are capped at 15. Table splits reinject the last header row.
-2. **TOON Encoding** — `table_row` elements are serialized via `encode_to_toon_table()` into pipe-delimited TOON format; paragraphs and headings are prefixed with their type labels.
-3. **Contextual Retrieval (Groq)** — Groq `qwen/qwen3.8-27b` generates a 1–2 sentence contextual summary per chunk, concurrent under a rate-limit semaphore with exponential backoff (20s, 40s).
-4. **Batch Embedding** — `gemini-embedding-2` embeds `"Context: <summary>\n\n<chunk>"` strings in batches of 100, producing 768-dim vectors.
-5. **Persistence** — Document record and all chunks (`content`, `context_string`, `embedding`, `bounding_boxes`, `path_metadata`) are batch-inserted into Supabase.
+> **Note:** Uploaded PDFs are discarded after text/table extraction. The UI renders source citations as inline cards with verbatim excerpts and page numbers rather than a side-by-side PDF viewer.
 
 ---
 
 ## Query & Retrieval Pipeline (LangGraph Reflexion Agent)
 
-The `rag_agent` in `graph.py` is a compiled `StateGraph` with 7 nodes:
+The compiled `rag_agent` in `backend/services/graph.py` executes 7 nodes:
 
-```
+```text
 parse_query → retrieve → rerank → grade_context
-                  ↑                      |
+                  ↑                     |
                   └── reflect_and_rewrite ┘  (if irrelevant, max 3 retries)
-                                         |
-                              generate_answer / fallback_node → END
+                                        |
+                             generate_answer / fallback_node → END
 ```
 
-| Node | Model | Role |
+| Node | Model / Component | Role |
 |---|---|---|
-| `parse_query` | Groq `qwen/qwen3.8-27b` | Extracts `optimized_query` + `metadata_filters` (company, year, section, gstin) via structured output |
-| `retrieve` | `gemini-embedding-2` + Supabase RPC | Embeds the optimized query, calls `match_chunks_rrf` to fetch 25 candidates |
-| `rerank` | FlashRank (local) | Cross-encodes all 25 candidates, keeps top 10, formats context string |
-| `grade_context` | Gemma 4 31B | Binary relevance grade: is the context sufficient to answer the query? |
-| `reflect_and_rewrite` | Gemma 4 31B | Rewrites query with different keywords; loops back to `retrieve` |
-| `generate_answer` | Gemma 4 31B | Generates `AnswerWithEvidence` (answer + reasoning + bounding-box citations) |
-| `fallback_node` | — | Returns a graceful "cannot find answer" after 3 failed retries |
+| `parse_query` | Groq `qwen/qwen3.8-27b` | Extracts `optimized_query` + `metadata_filters` (`company`, `year`, `section`, `gstin`) via structured output |
+| `retrieve` | `gemini-embedding-2` + Supabase RPC | Embeds query (`retrieval_query`, up to 3 retries on 429) and calls `match_chunks_rrf` for 25 candidates |
+| `rerank` | FlashRank (local) | Cross-encodes candidates, keeps top 5 (`MAX_RERANK_CHUNKS`), caps combined context at 4,000 tokens |
+| `grade_context` | Next available model in `REASONING_MODELS` (`offset=1`) | Binary relevance check on truncated previews (700 chars/chunk) |
+| `reflect_and_rewrite` | `REASONING_MODELS` fallback chain | Rewrites query with different keywords and loops back to `retrieve` |
+| `generate_answer` | `REASONING_MODELS` fallback chain | Generates structured `AnswerWithEvidence` (`answer`, `reasoning`, `citations`) |
+| `fallback_node` | — | Returns a fallback response after 3 failed retries |
+
+Models returning HTTP `429` (rate limit) or `503` (unavailable) are placed on a 60-second cooldown while requests fail over to the next model in `REASONING_MODELS`.
 
 ### Hybrid Search (RRF)
-The Supabase `match_chunks_rrf` SQL function fuses two ranked lists:
-- **Dense retrieval** — cosine similarity via HNSW index on `embedding vector(768)`
-- **Sparse retrieval** — BM25-style full-text search via GIN index on `fts tsvector`
+`match_chunks_rrf` in Supabase fuses:
+- **Dense retrieval** — cosine distance via HNSW index on `embedding VECTOR(768)`
+- **Sparse retrieval** — full-text search via GIN index on `fts TSVECTOR`
 
-Using **Reciprocal Rank Fusion**: `score(d) = Σ 1 / (k + rank_d)` with `k=60`.
+Scores are combined using Reciprocal Rank Fusion: `score(d) = Σ 1 / (k + rank_d)` with `k = 60`.
 
 ---
 
 ## Output Schema
 
+Defined in `backend/models/output.py`:
+
 ```python
 class Citation(BaseModel):
-    exact_quote: str         # Verbatim quote from source
-    bounding_box: List[int]  # [ymin, xmin, ymax, xmax] (0–1000 scale)
-    page_number: int | None
+    exact_quote: str         # Verbatim quote from the document
+    bounding_box: List[int]  # [ymin, xmin, ymax, xmax] coordinates
+    page_number: int | None  # Page number if available
 
 class AnswerWithEvidence(BaseModel):
     answer: str
@@ -134,7 +134,7 @@ class AnswerWithEvidence(BaseModel):
     citations: List[Citation]
 ```
 
-All answers pass through **NativeGuard** (`models/validation.py`) — a zero-dependency Pydantic validator that also enforces GSTIN format + Luhn-mod-36 checksum for Indian tax identifiers.
+> **Note:** `bounding_boxes` extracted by PyMuPDF are stored in Supabase, but the current query path only forwards chunk text, document title, and `path_metadata` to the reasoning model. The frontend displays each citation's `exact_quote`, optional `section_name`, and `page_number`.
 
 ---
 
@@ -142,14 +142,21 @@ All answers pass through **NativeGuard** (`models/validation.py`) — a zero-dep
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/v1/chat/stream` | SSE streaming chat (LangGraph `astream_events`) |
-| `GET/POST` | `/api/v1/documents/*` | Document upload and management |
+| `POST` | `/api/v1/chat/stream` | SSE streaming chat backed by LangGraph `astream_events` (`v2`) |
+| `GET` | `/api/v1/documents` | Lists ingested documents ordered by `created_at` descending |
+| `POST` | `/api/v1/documents/upload` | Uploads and ingests a PDF (returns `429` with `API_LIMIT_REACHED` on quota exhaustion) |
 | `GET` | `/health` | Health check |
 
-The `/chat/stream` endpoint applies:
-1. **Token budget validation** — rejects oversized inputs
-2. **Injection defense** — dual-layer sanitization (regex filter + Groq `meta-llama/llama-prompt-guard-2-86m` semantic scanning) before graph execution
-3. **Session locking** — enforces `active_document_id` consistency across turns via the Postgres checkpointer
+Both `/chat/stream` and `/documents/upload` accept optional per-request API key override headers:
+- `X-Gemini-Api-Key`
+- `X-Groq-Api-Key`
+
+The frontend stores user-supplied overrides only in `sessionStorage` for the current browser tab and prompts for them automatically if a server key hits a rate limit.
+
+`/api/v1/chat/stream` also enforces:
+1. **Token budget** — rejects prompts over 4,000 tokens (`HTTP 413`).
+2. **Injection defense** — regex filter plus Groq `meta-llama/llama-prompt-guard-2-86m` check (`HTTP 400`).
+3. **Session locking** — locks each conversation thread to the first `active_document_id` used in that session.
 
 ---
 
@@ -157,47 +164,43 @@ The `/chat/stream` endpoint applies:
 
 ### 1. Environment Variables
 Create a `.env` file in the project root:
+
 ```env
 GEMINI_API_KEY=...
 GROQ_API_KEY=...
 SUPABASE_URL=...
 SUPABASE_SERVICE_ROLE_KEY=...
-DATABASE_URL=postgresql://...   # For LangGraph Postgres checkpointer
-PDF_INPUT_PATH=path/to/report.pdf
+DATABASE_URL=postgresql://...   # Optional; falls back to in-memory MemorySaver if unset
+
+# Optional observability (Langfuse)
+LANGFUSE_PUBLIC_KEY=...
+LANGFUSE_SECRET_KEY=...
 ```
 
-### 2. Backend
+### 2. Database
+Run `supabase/migrations/20240101_init.sql` against your Supabase Postgres database (SQL Editor or `psql`):
+
 ```bash
-cd backend
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn main:app --reload
+psql "$DATABASE_URL" -f supabase/migrations/20240101_init.sql
 ```
 
-### 3. Frontend
+### 3. Backend
+Run from the project root so `backend.*` imports resolve cleanly:
+
+```bash
+python -m venv venv
+.\venv\Scripts\Activate.ps1   # On macOS/Linux: source venv/bin/activate
+pip install -r backend/requirements.txt
+uvicorn backend.main:app --reload
+```
+
+The API runs on `http://localhost:8000` (CORS is configured for `http://localhost:3000`).
+
+### 4. Frontend
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-### 4. Database
-Run the migration against your Supabase instance to create tables, HNSW/GIN indexes, the `match_chunks_rrf` RRF function, and the telemetry table:
-```bash
-# Via Supabase dashboard SQL editor or psql:
-psql $DATABASE_URL -f supabase/migrations/20240101_init.sql
-```
-
----
-
-## Running the Ingestion Pipeline
-```bash
-# Set PDF_INPUT_PATH in .env, then:
-python backend/scraper.py
-```
-
-## Running Evaluation
-```bash
-python backend/eval.py
-```
+Open `http://localhost:3000`, upload a PDF via the **Upload PDF** modal, select it from the document dropdown, and ask questions.

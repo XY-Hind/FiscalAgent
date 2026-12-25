@@ -345,10 +345,7 @@ export function Chat({
           />
 
           <form onSubmit={handleSubmit}>
-            <div
-              className="flex items-center gap-2 p-2 rounded-2xl bg-card border border-hairline focus-within:border-accent transition-[border-color] duration-150 ease-[var(--ease-out-quart)]"
-              style={{ boxShadow: "var(--shadow-control)" }}
-            >
+            <div className="flex items-center gap-2 p-2 rounded-2xl bg-card border border-hairline shadow-[var(--shadow-control)] focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/20 transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-quart)]">
               <input
                 type="text"
                 value={query}
